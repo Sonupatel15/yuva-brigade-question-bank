@@ -1,0 +1,376 @@
+import { useEffect, useState, type DragEvent } from "react";
+import { Icon } from "../../components/icons";
+import { Badge, Button, Check, Dialog, Difficulty, ErrorState, FormError, Loading, PageHead, Segmented, StatusBadge, Tabs, TextField, useUi } from "../../components/ui";
+import { ApiError, del, errorMessage, get, patch, post, put } from "../../lib/api";
+import { downloadBlob, fmtDateTime, fmtMarks } from "../../lib/format";
+import { useApi, useMediaQuery } from "../../lib/hooks";
+import { Link, navigate } from "../../lib/router";
+import type { Paper, PaperDetails, PaperItem, Question, RenderModel, Template } from "../../lib/types";
+import { buildDocx, buildZip, exportFileName, loadModel } from "../exports/docx";
+import { PaperPreview } from "../exports/PaperPreview";
+import { QuestionForm, type QuestionDraft } from "../questions/QuestionForm";
+import { QuestionPicker } from "../questions/QuestionPicker";
+
+type View = "paper" | "key" | "both" | "edit";
+
+export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.Element {
+  const res = useApi<Paper>(`/papers/${id}`);
+  const [paper, setPaper] = useState<Paper | null>(null);
+  const [view, setView] = useState<View>(edit ? "edit" : "paper");
+  const [set, setSet] = useState("A");
+  const [models, setModels] = useState<{ paper?: RenderModel; key?: RenderModel }>({});
+  const [busy, setBusy] = useState("");
+  const [editItem, setEditItem] = useState<PaperItem | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [editingDetails, setEditingDetails] = useState(false);
+  const wide = useMediaQuery("(min-width: 1024px)");
+  const { toast, confirm } = useUi();
+
+  useEffect(() => {
+    if (res.data) setPaper(res.data);
+  }, [res.data]);
+  useEffect(() => {
+    if (!paper || view === "edit") return;
+    let alive = true;
+    Promise.all([loadModel(paper.id, set, "question_paper"), view !== "paper" ? loadModel(paper.id, set, "answer_key") : Promise.resolve(undefined)])
+      .then(([p, k]) => alive && setModels({ paper: p, key: k }))
+      .catch((e: unknown) => toast(errorMessage(e), { tone: "error" }));
+    return () => {
+      alive = false;
+    };
+  }, [paper, set, view, toast]);
+
+  if (res.loading && !paper) return <Loading />;
+  if (res.error || !paper) return <ErrorState error={res.error} onRetry={res.reload} />;
+  const finalised = paper.status === "finalised";
+  const items = paper.items ?? [];
+  const run = async (label: string, fn: () => Promise<Paper | void>, msg?: string): Promise<void> => {
+    setBusy(label);
+    try {
+      const p = await fn();
+      if (p) setPaper(p);
+      if (msg) toast(msg);
+    } catch (e) {
+      toast(errorMessage(e), { tone: "error" });
+    } finally {
+      setBusy("");
+    }
+  };
+  const download = async (kind: "question_paper" | "answer_key"): Promise<void> => {
+    setBusy(`docx-${kind}`);
+    try {
+      const m = await loadModel(paper.id, set, kind);
+      downloadBlob(await buildDocx(m), exportFileName(m, "docx"));
+      await post(`/papers/${paper.id}/exports`, { setCode: set, kind, format: "docx" });
+    } catch (e) {
+      toast(errorMessage(e), { tone: "error" });
+    } finally {
+      setBusy("");
+    }
+  };
+  const pdf = (kind: "question_paper" | "answer_key"): void => {
+    window.open(`/papers/${paper.id}/print?set=${set}&kind=${kind}`, "_blank", "noopener");
+  };
+  const zip = async (): Promise<void> => {
+    setBusy("zip");
+    try {
+      const z = await buildZip(paper.id, paper.sets);
+      downloadBlob(z.blob, z.name);
+      await post(`/papers/${paper.id}/exports`, { setCode: "A", kind: "bundle", format: "zip" });
+    } catch (e) {
+      toast(errorMessage(e), { tone: "error" });
+    } finally {
+      setBusy("");
+    }
+  };
+  const reorder = async (section: "mcq" | "descriptive", ids: string[]): Promise<void> =>
+    run("order", () => put<Paper>(`/papers/${paper.id}/order`, { section, itemIds: ids }));
+  const move = (it: PaperItem, dir: -1 | 1): void => {
+    const sec = items.filter((x) => x.section === it.section);
+    const i = sec.findIndex((x) => x.id === it.id);
+    const j = i + dir;
+    if (j < 0 || j >= sec.length) return;
+    const ids = sec.map((x) => x.id);
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    void reorder(it.section, ids);
+  };
+
+  return (
+    <>
+      <PageHead
+        crumbs={<><Link to="/papers">Question papers</Link> / <span className="mono">{paper.publicId}</span></>}
+        title={<>{paper.title} <StatusBadge status={paper.status} /></>}
+        actions={
+          <>
+            {paper.status === "draft" ? <Button busy={busy === "keep"} onClick={() => void run("keep", () => post<Paper>(`/papers/${paper.id}/keep`), "Paper kept")}>Keep</Button> : null}
+            {!finalised ? (
+              <Button busy={busy === "fin"} onClick={async () => {
+                if (await confirm({ title: "Finalise paper?", message: "A finalised paper is locked. Later changes create a new revision.", confirmLabel: "Finalise" }))
+                  void run("fin", () => post<Paper>(`/papers/${paper.id}/finalise`), "Paper finalised");
+              }}>Finalise</Button>
+            ) : (
+              <Button busy={busy === "rev"} onClick={() => void run("rev", async () => {
+                const p = await post<Paper>(`/papers/${paper.id}/revise`);
+                navigate(`/papers/${p.id}/edit`);
+              }, "New revision created")}>Create revision</Button>
+            )}
+            <Button busy={busy === "dup"} onClick={() => void run("dup", async () => {
+              const p = await post<Paper>(`/papers/${paper.id}/duplicate`);
+              navigate(`/papers/${p.id}`);
+            }, "Paper duplicated")}>Duplicate</Button>
+            <Link className="btn primary" to={`/sessions/new?paper=${paper.id}`}><Icon name="session" size={18} /> Online session</Link>
+            <Button variant="danger" iconOnly icon="trash" aria-label="Delete paper" onClick={async () => {
+              if (!(await confirm({ title: "Delete paper?", message: `${paper.publicId} will be removed from the library. It cannot be deleted while an online session is open or scheduled.`, confirmLabel: "Delete", danger: true }))) return;
+              try {
+                await del(`/papers/${paper.id}`);
+                toast("Paper deleted");
+                navigate("/papers");
+              } catch (e) {
+                toast(errorMessage(e), { tone: "error" });
+              }
+            }} />
+          </>
+        }
+      />
+      <div className="grid cols-4" style={{ marginBottom: 16 }}>
+        <div className="stat"><div className="n mono" style={{ fontSize: "1.1rem" }}>{paper.publicId}</div><div className="l">Paper ID (revision {paper.revision})</div></div>
+        <div className="stat"><div className="n">{paper.mcqCount} + {paper.descriptiveCount}</div><div className="l">MCQ + descriptive</div></div>
+        <div className="stat"><div className="n">{fmtMarks(paper.totalMarks)}</div><div className="l">Total marks</div></div>
+        <div className="stat"><div className="n">{paper.level || "-"}</div><div className="l">{paper.selectionMode} mode, level</div></div>
+      </div>
+      {paper.generationNotes.length ? (
+        <div className="alert info"><strong>Difficulty substitutions:</strong><ul>{paper.generationNotes.map((n, i) => <li key={i}>{n}</li>)}</ul></div>
+      ) : null}
+      {paper.rooms.length ? (
+        <div className="alert info">
+          Online sessions: {paper.rooms.map((r) => <span key={r.id} style={{ marginRight: 12 }}><Link to={`/sessions/${r.id}`}>{r.title}</Link> <span className="mono">{r.code}</span> <StatusBadge status={r.status} /></span>)}
+        </div>
+      ) : null}
+      <section className="card tight">
+        <div className="row between">
+          <div className="row">
+            <strong>Set</strong>
+            <Segmented label="Set" value={set} onChange={setSet} options={paper.sets.map((s) => ({ value: s, label: s }))} />
+          </div>
+          <div className="row">
+            <Button size="sm" icon="download" busy={busy === "docx-question_paper"} onClick={() => void download("question_paper")}>Paper DOCX</Button>
+            <Button size="sm" icon="download" busy={busy === "docx-answer_key"} onClick={() => void download("answer_key")}>Key DOCX</Button>
+            <Button size="sm" icon="paper" onClick={() => pdf("question_paper")}>Paper PDF</Button>
+            <Button size="sm" icon="paper" onClick={() => pdf("answer_key")}>Key PDF</Button>
+            {paper.sets.length > 1 ? <Button size="sm" icon="download" busy={busy === "zip"} onClick={() => void zip()}>All sets (ZIP)</Button> : null}
+          </div>
+        </div>
+      </section>
+      <Tabs value={view} onChange={setView} tabs={[
+        { value: "paper", label: "Question paper" }, { value: "key", label: "Answer key" },
+        ...(wide ? [{ value: "both" as View, label: "Side by side" }] : []),
+        ...(!finalised ? [{ value: "edit" as View, label: "Edit questions" }] : []),
+      ]} />
+      {view === "paper" ? (models.paper ? <PaperPreview model={models.paper} /> : <Loading />) : null}
+      {view === "key" ? (models.key ? <PaperPreview model={models.key} /> : <Loading />) : null}
+      {view === "both" ? (
+        models.paper && models.key ? <div className="split"><PaperPreview model={models.paper} /><PaperPreview model={models.key} /></div> : <Loading />
+      ) : null}
+      {view === "edit" ? (
+        <>
+          <div className="row" style={{ marginBottom: 12 }}>
+            <Button icon="plus" onClick={() => setAdding(true)}>Add from bank</Button>
+            <Button icon="edit" onClick={() => setEditingDetails(true)}>Edit details</Button>
+            <span className="small muted">Changes save automatically. Edits apply to this paper only unless you choose to update the bank too.</span>
+          </div>
+          {(["mcq", "descriptive"] as const).map((sec) => {
+            const list = items.filter((x) => x.section === sec);
+            if (!list.length) return null;
+            return (
+              <section key={sec} className="card">
+                <h2>{sec === "mcq" ? "Section A - Multiple choice" : "Section B - Descriptive"} ({list.length}, {fmtMarks(list.reduce((s, x) => s + x.marks, 0))} marks)</h2>
+                <ItemList items={list} busy={!!busy} onReorder={(ids) => void reorder(sec, ids)} onMove={move}
+                  onEdit={setEditItem}
+                  onReplace={(it) => void run("rep", () => post<Paper>(`/papers/${paper.id}/items/${it.id}/replace`, { mode: "random" }), "Question replaced")}
+                  onRemove={async (it) => {
+                    if (await confirm({ title: "Remove question?", message: "It is removed from this paper only.", confirmLabel: "Remove", danger: true }))
+                      void run("rm", () => del<Paper>(`/papers/${paper.id}/items/${it.id}`), "Question removed");
+                  }} />
+              </section>
+            );
+          })}
+        </>
+      ) : null}
+      <p className="small muted" style={{ marginTop: 12 }}>
+        Created {fmtDateTime(paper.createdAt)} by {paper.createdByName}. Seed {paper.seed}. {paper.exportCount} download(s) recorded.
+      </p>
+      {editItem ? <EditItemDialog paper={paper} item={editItem} onClose={() => setEditItem(null)} onSaved={(p) => { setPaper(p); setEditItem(null); toast("Question updated"); }} /> : null}
+      {adding ? <AddDialog paper={paper} onClose={() => setAdding(false)} onSaved={(p) => { setPaper(p); setAdding(false); toast("Questions added"); }} /> : null}
+      {editingDetails ? <DetailsDialog paper={paper} onClose={() => setEditingDetails(false)} onSaved={(p) => { setPaper(p); setEditingDetails(false); toast("Details saved"); }} /> : null}
+    </>
+  );
+}
+
+function ItemList({ items, onReorder, onMove, onEdit, onReplace, onRemove, busy }: {
+  items: PaperItem[]; busy: boolean;
+  onReorder: (ids: string[]) => void; onMove: (it: PaperItem, dir: -1 | 1) => void;
+  onEdit: (it: PaperItem) => void; onReplace: (it: PaperItem) => void; onRemove: (it: PaperItem) => void;
+}): JSX.Element {
+  const [drag, setDrag] = useState<string | null>(null);
+  const onDrop = (e: DragEvent, target: string): void => {
+    e.preventDefault();
+    if (!drag || drag === target) return;
+    const ids = items.map((x) => x.id).filter((x) => x !== drag);
+    ids.splice(ids.indexOf(target), 0, drag);
+    setDrag(null);
+    onReorder(ids);
+  };
+  return (
+    <div>
+      {items.map((it, i) => (
+        <div key={it.id} className={`item-row ${drag === it.id ? "dragging" : ""}`} draggable={!busy}
+          onDragStart={() => setDrag(it.id)} onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDrop(e, it.id)}>
+          <span className="drag-handle" aria-hidden="true"><Icon name="grip" /></span>
+          <div className="body">
+            <div><strong>{i + 1}.</strong> <span className="pre">{it.stem}</span></div>
+            {it.options ? (
+              <ol type="A" className="small" style={{ margin: "4px 0 0", paddingLeft: 22 }}>
+                {it.options.map((o, k) => <li key={k} style={{ fontWeight: o.correct ? 700 : 400, color: o.correct ? "var(--success)" : undefined }}>{o.text}</li>)}
+              </ol>
+            ) : <div className="small muted pre" style={{ marginTop: 4 }}>{it.modelAnswer}</div>}
+            <div className="row small" style={{ gap: 8, marginTop: 6 }}>
+              <Difficulty value={it.difficulty} /> {fmtMarks(it.marks)} mark(s)
+              {it.isPinned ? <Badge tone="blue">picked</Badge> : null}
+              {it.isEdited ? <Badge tone="amber">edited for this paper</Badge> : null}
+            </div>
+          </div>
+          <div className="tools">
+            <Button size="sm" iconOnly icon="up" aria-label="Move up" disabled={i === 0 || busy} onClick={() => onMove(it, -1)} />
+            <Button size="sm" iconOnly icon="down" aria-label="Move down" disabled={i === items.length - 1 || busy} onClick={() => onMove(it, 1)} />
+            <Button size="sm" icon="edit" onClick={() => onEdit(it)}>Edit</Button>
+            <Button size="sm" icon="swap" disabled={busy} onClick={() => onReplace(it)}>Replace</Button>
+            <Button size="sm" iconOnly icon="trash" aria-label="Remove" disabled={busy} onClick={() => onRemove(it)} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function EditItemDialog({ paper, item, onClose, onSaved }: { paper: Paper; item: PaperItem; onClose: () => void; onSaved: (p: Paper) => void }): JSX.Element {
+  const [d, setD] = useState<QuestionDraft>({
+    type: item.section === "mcq" ? "mcq" : "descriptive", stem: item.stem, options: item.options ?? [], modelAnswer: item.modelAnswer ?? "",
+    explanation: item.explanation ?? "", notes: item.notes ?? "", marks: String(item.marks), difficulty: item.difficulty, subject: "", topic: "", tags: "",
+    status: "active", scoringMode: "all_or_nothing", source: "",
+  });
+  const [lines, setLines] = useState(String(item.answerLines));
+  const [alsoBank, setAlsoBank] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [mode, setMode] = useState<"edit" | "pick">("edit");
+  const [pick, setPick] = useState<Map<string, Question>>(new Map());
+  const save = async (): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    try {
+      if (mode === "pick") {
+        const q = Array.from(pick.values())[0];
+        onSaved(await post<Paper>(`/papers/${paper.id}/items/${item.id}/replace`, { mode: "pick", questionId: q.id }));
+      } else {
+        onSaved(await patch<Paper>(`/papers/${paper.id}/items/${item.id}`, {
+          stem: d.stem, options: d.type === "mcq" ? d.options.filter((o) => o.text.trim()) : undefined, modelAnswer: d.modelAnswer,
+          explanation: d.explanation, notes: d.notes, marks: Number(d.marks), answerLines: Number(lines) || 0, alsoUpdateBank: alsoBank,
+        }));
+      }
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const fe = error instanceof ApiError ? error.fieldErrors() : {};
+  return (
+    <Dialog title="Edit question in this paper" wide onClose={onClose} footer={<>
+      <Button onClick={onClose}>Cancel</Button>
+      <Button variant="primary" busy={busy} disabled={mode === "pick" && pick.size !== 1} onClick={() => void save()}>{mode === "pick" ? "Replace with selected" : "Save"}</Button>
+    </>}>
+      <div style={{ marginBottom: 12 }}>
+        <Segmented label="Mode" value={mode} onChange={setMode} options={[{ value: "edit", label: "Edit text" }, { value: "pick", label: "Replace from bank" }]} />
+      </div>
+      <FormError error={Object.keys(fe).length ? null : error} />
+      {mode === "edit" ? (
+        <>
+          <QuestionForm value={d} onChange={setD} errors={fe} compact />
+          {d.type === "descriptive" ? <TextField label="Blank answer lines in the paper" type="number" min={0} max={30} value={lines} onChange={setLines} /> : null}
+          <Check label="Also update the question bank" checked={alsoBank} onChange={setAlsoBank} />
+        </>
+      ) : (
+        <QuestionPicker single={item.section} selected={pick} exclude={(paper.items ?? []).map((x) => x.questionId)}
+          onToggle={(q) => setPick(pick.has(q.id) ? new Map() : new Map([[q.id, q]]))} />
+      )}
+    </Dialog>
+  );
+}
+
+function AddDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () => void; onSaved: (p: Paper) => void }): JSX.Element {
+  const [sel, setSel] = useState<Map<string, Question>>(new Map());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  return (
+    <Dialog title="Add questions from the bank" wide onClose={onClose} footer={<>
+      <Button onClick={onClose}>Cancel</Button>
+      <Button variant="primary" busy={busy} disabled={sel.size === 0} onClick={async () => {
+        setBusy(true);
+        try {
+          onSaved(await post<Paper>(`/papers/${paper.id}/items`, { questionIds: Array.from(sel.keys()) }));
+        } catch (e) {
+          setError(e);
+        } finally {
+          setBusy(false);
+        }
+      }}>Add {sel.size}</Button>
+    </>}>
+      <FormError error={error} />
+      <QuestionPicker selected={sel} exclude={(paper.items ?? []).map((x) => x.questionId)} onToggle={(q) => {
+        const m = new Map(sel);
+        if (m.has(q.id)) m.delete(q.id);
+        else m.set(q.id, q);
+        setSel(m);
+      }} />
+    </Dialog>
+  );
+}
+
+function DetailsDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () => void; onSaved: (p: Paper) => void }): JSX.Element {
+  const [d, setD] = useState<PaperDetails>(paper.details);
+  const [tpl, setTpl] = useState(paper.templateId);
+  const [templates, setTemplates] = useState<Template[]>([]);
+  const [error, setError] = useState<unknown>(null);
+  useEffect(() => {
+    get<Template[]>("/templates").then(setTemplates).catch(() => undefined);
+  }, []);
+  return (
+    <Dialog title="Paper details" onClose={onClose} footer={<>
+      <Button onClick={onClose}>Cancel</Button>
+      <Button variant="primary" onClick={async () => {
+        try {
+          onSaved(await patch<Paper>(`/papers/${paper.id}`, { details: d, templateId: tpl }));
+        } catch (e) {
+          setError(e);
+        }
+      }}>Save</Button>
+    </>}>
+      <FormError error={error} />
+      <TextField label="Title" value={d.title} onChange={(v) => setD({ ...d, title: v })} />
+      <div className="grid cols-2">
+        <TextField label="Exam name" value={d.examName} onChange={(v) => setD({ ...d, examName: v })} />
+        <TextField label="Class" value={d.className} onChange={(v) => setD({ ...d, className: v })} />
+        <TextField label="Subject" value={d.subject} onChange={(v) => setD({ ...d, subject: v })} />
+        <TextField label="Date" type="date" value={d.date} onChange={(v) => setD({ ...d, date: v })} />
+        <TextField label="Duration (minutes)" type="number" value={String(d.durationMinutes)} onChange={(v) => setD({ ...d, durationMinutes: Number(v) || 0 })} />
+        <div className="field">
+          <label htmlFor="tplsel">Template</label>
+          <select id="tplsel" value={tpl} onChange={(e) => setTpl(e.target.value)}>
+            {templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+        </div>
+      </div>
+      <TextField label="Additional instructions" multiline value={d.instructions} onChange={(v) => setD({ ...d, instructions: v })} />
+    </Dialog>
+  );
+}

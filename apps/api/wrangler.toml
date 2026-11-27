@@ -1,0 +1,52 @@
+# qp-api: Go -> WebAssembly on Cloudflare Workers (github.com/syumai/workers).
+# STATUS: configuration prepared; the Worker build has NOT been run yet (see architecture/agent/STATUS.md, milestone M0).
+name = "qp-api"
+main = "./build/worker.mjs"
+compatibility_date = "2026-11-01"
+
+[build]
+command = "go run github.com/syumai/workers/cmd/workers-assets-gen -mode=go && GOOS=js GOARCH=wasm go build -o ./build/app.wasm ./cmd/worker"
+
+[triggers]
+crons = ["*/30 * * * *", "0 2 * * *"]
+
+[env.staging]
+name = "qp-api-staging"
+# routes = [{ pattern = "staging.<your-domain>/api/*", zone_name = "<your-domain>" }]
+d1_databases = [{ binding = "DB", database_name = "qp-staging", database_id = "<from: npx wrangler d1 create qp-staging>", migrations_dir = "../../db/migrations" }]
+r2_buckets = [{ binding = "FILES", bucket_name = "qp-files-staging" }]
+[env.staging.vars]
+APP_ENV = "staging"
+PUBLIC_ORIGIN = "https://staging.<your-domain>"
+MIN_SCHEMA_VERSION = "2"
+PASSWORD_HASHING_ENABLED = "false"
+PASSWORD_SCHEME = "pbkdf2_sha256"
+PBKDF2_ITERATIONS = "100000"
+ADMIN_EMAIL = "sonu.patel@jtdfoundation.org"
+SELF_REGISTRATION_ENABLED = "true"
+MAIL_MODE = "smtp"
+SMTP_HOST = "smtp.gmail.com"
+SMTP_PORT = "465"
+TURNSTILE_SITE_KEY = "<public site key>"
+
+[env.production]
+name = "qp-api"
+# routes = [{ pattern = "<your-domain>/api/*", zone_name = "<your-domain>" }]
+d1_databases = [{ binding = "DB", database_name = "qp-prod", database_id = "<from: npx wrangler d1 create qp-prod>", migrations_dir = "../../db/migrations" }]
+r2_buckets = [{ binding = "FILES", bucket_name = "qp-files-prod" }]
+[env.production.vars]
+APP_ENV = "production"
+PUBLIC_ORIGIN = "https://<your-domain>"
+MIN_SCHEMA_VERSION = "2"
+PASSWORD_HASHING_ENABLED = "false"
+PASSWORD_SCHEME = "pbkdf2_sha256"
+PBKDF2_ITERATIONS = "100000"
+ADMIN_EMAIL = "sonu.patel@jtdfoundation.org"
+SELF_REGISTRATION_ENABLED = "true"
+MAIL_MODE = "smtp"
+SMTP_HOST = "smtp.gmail.com"
+SMTP_PORT = "465"
+TURNSTILE_SITE_KEY = "<public site key>"
+
+# Secrets (never in this file):  npx wrangler secret put <NAME> --env staging|production
+#   JWT_PRIVATE_KEY_CURRENT, JWT_PRIVATE_KEY_PREVIOUS, ADMIN_DEFAULT_PASSWORD, MAIL_SENDERS, TURNSTILE_SECRET

@@ -1,0 +1,22 @@
+name: deploy-staging
+on:
+  workflow_dispatch:
+  # push: { branches: [main] }   # enable once ADR-0001 (M0) confirms the Worker build
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: staging
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.27.x" }
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: pnpm install
+      - run: cd apps/api && go mod tidy && npx wrangler d1 migrations apply qp-staging --remote --env staging
+      - run: cd apps/api && npx wrangler deploy --env staging
+      - run: pnpm --filter @qpp/web build && cd apps/web && npx wrangler deploy --env staging
