@@ -1,3 +1,3 @@
-# ADR-0009: Small in-repo helpers instead of dependencies (Status: accepted)
-To keep the Wasm build small and dependency-free: NFKC subset for dedup (full-width, compatibility spaces/ligatures, Indic composition), QR encoder,
-XLSX reader/writer, router. Each is covered by tests or verified externally (QR decoded by OpenCV). Replace with libraries if needs grow.
+# ADR-0009: Preserve small format and normalization helpers
+
+Keep the browser QR and XLSX helpers and the server's deduplication normalization compatible with existing files and hashes. Use Hono for API routing and standard crypto primitives for signing and PBKDF2. Use a library for legacy Argon2id verification rather than reimplementing the algorithm.

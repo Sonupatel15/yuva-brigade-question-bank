@@ -1,7 +1,9 @@
 name: deploy-staging
 on:
   workflow_dispatch:
-  # push: { branches: [main] }   # enable once ADR-0001 (M0) confirms the Worker build
+permissions:
+  contents: read
+concurrency: qpp-staging
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -11,12 +13,14 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: { go-version: "1.27.x" }
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: pnpm install
-      - run: cd apps/api && go mod tidy && npx wrangler d1 migrations apply qp-staging --remote --env staging
-      - run: cd apps/api && npx wrangler deploy --env staging
-      - run: pnpm --filter @qpp/web build && cd apps/web && npx wrangler deploy --env staging
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm cloudflare:deploy --env staging
+      - name: Verify the deployed site and API
+        run: |
+          origin=$(node src/server/deploy.ts --env staging --check-only)
+          curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 30 "$origin/" -o /dev/null
+          curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 30 "$origin/api/v1/health" |
+            jq -e '.status == "ok" and .environment == "staging" and .database == "ok" and .schemaVersion >= .minSchemaVersion and .password_hashing == true'

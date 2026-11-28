@@ -1,8 +1,0 @@
-[
-  { "email": "sonu.patel@jtdfoundation.org", "fullName": "Sonu Patel", "role": "admin", "password": "" },
-  { "email": "manager1@qp.local", "fullName": "Exam Manager", "role": "manager", "password": "" },
-  { "email": "itfstorage2@jtdfoundation.org", "fullName": "Setter Two", "role": "setter", "password": "" },
-  { "email": "itfstorage3@jtdfoundation.org", "fullName": "Setter Three", "role": "setter", "password": "" },
-  { "email": "itfstorage5@jtdfoundation.org", "fullName": "Student Five", "role": "student", "password": "", "rollNumber": "5" },
-  { "email": "itfstorage6@jtdfoundation.org", "fullName": "Student Six", "role": "student", "password": "", "rollNumber": "6" }
-]
