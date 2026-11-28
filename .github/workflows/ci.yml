@@ -3,6 +3,9 @@ on: [pull_request, push]
 permissions:
   contents: read
 jobs:
+<<<<<<< HEAD
+  test:
+=======
   api:
     runs-on: ubuntu-latest
     defaults:
@@ -26,6 +29,7 @@ jobs:
       - run: go vet ./... && go test ./...
       - run: GOOS=js GOARCH=wasm go build -o "$RUNNER_TEMP/qp-api.wasm" ./cmd/worker
   web:
+>>>>>>> origin/main
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,6 +37,16 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
+<<<<<<< HEAD
+      - run: pnpm audit
+      - run: pnpm test
+      - run: pnpm cloudflare:build
+      - name: Validate the Workers bundle
+        run: pnpm exec wrangler deploy --config wrangler.json --env workers-dev --dry-run --outdir build/worker
+  production:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PRODUCTION_DEPLOY_ENABLED == 'true'
+    needs: test
+=======
       - run: pnpm --filter @qpp/web test
       - run: pnpm build:web
       - name: Package PR web preview
@@ -45,6 +59,7 @@ jobs:
   production:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PRODUCTION_DEPLOY_ENABLED == 'true'
     needs: [api, web]
+>>>>>>> origin/main
     runs-on: ubuntu-latest
     environment: production
     concurrency: qpp-production
@@ -53,6 +68,8 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - uses: actions/checkout@v4
+<<<<<<< HEAD
+=======
       - name: Verify the production target before any remote changes
         id: target
         run: |
@@ -60,10 +77,19 @@ jobs:
           printf 'origin=%s\n' "$origin" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v5
         with: { go-version-file: apps/api/go.mod, cache-dependency-path: apps/api/go.sum }
+>>>>>>> origin/main
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
+<<<<<<< HEAD
+      - run: pnpm cloudflare:deploy --env production
+      - name: Verify the deployed site and API
+        run: |
+          origin=$(node src/server/deploy.ts --env production --check-only)
+          curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 30 "$origin/" -o /dev/null
+          curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 30 "$origin/api/v1/health" |
+=======
       - run: pnpm build:web
       - name: Build API and validate Wrangler setup
         working-directory: apps/api
@@ -92,4 +118,5 @@ jobs:
         run: |
           curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 30 "$ORIGIN/" -o /dev/null
           curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 30 "$ORIGIN/api/v1/health" |
+>>>>>>> origin/main
             jq -e '.status == "ok" and .environment == "production" and .database == "ok" and .schemaVersion >= .minSchemaVersion and .password_hashing == true'

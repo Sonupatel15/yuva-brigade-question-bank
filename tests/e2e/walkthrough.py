@@ -1,5 +1,9 @@
 # Browser walkthrough of Appendix B step 12 on laptop, tablet and phone viewports.
+<<<<<<< HEAD
+# See README.md for running the walkthrough against a disposable local database.
+=======
 # See README.md for running task e2e against a disposable local database.
+>>>>>>> origin/main
 import json, os, re, sys, zipfile, io, time
 import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit
@@ -10,10 +14,25 @@ origin = urlsplit(BASE)
 if origin.scheme != "http" or origin.hostname not in {"localhost", "127.0.0.1", "::1"}:
     raise SystemExit("QPP_E2E_URL must be a loopback HTTP address for a disposable database.")
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+<<<<<<< HEAD
+local_vars = {}
+vars_path = os.path.join(ROOT, ".dev.vars")
+if not os.path.exists(vars_path):
+    vars_path = os.path.join(ROOT, "apps", "api", ".dev.vars")
+if os.path.exists(vars_path):
+    with open(vars_path, encoding="utf-8") as f:
+        for line in f:
+            if "=" in line and not line.lstrip().startswith("#"):
+                key, value = (part.strip() for part in line.split("=", 1))
+                local_vars[key] = value[1:-1] if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'" else value
+ADMIN_PW = os.environ.get("ADMIN_DEFAULT_PASSWORD") or local_vars["ADMIN_DEFAULT_PASSWORD"]
+ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL") or local_vars["ADMIN_EMAIL"]
+=======
 ADMIN_PW = os.environ.get("ADMIN_DEFAULT_PASSWORD")
 if ADMIN_PW is None:
     with open(f"{ROOT}/apps/api/.dev.vars") as f:
         ADMIN_PW = dict(l.strip().split("=", 1) for l in f if "=" in l and not l.startswith("#"))["ADMIN_DEFAULT_PASSWORD"]
+>>>>>>> origin/main
 with open(os.environ.get("QPP_E2E_SEED", f"{ROOT}/config/seed.local.json")) as f:
     seed = json.load(f)
 STUDENT = next(u for u in seed if u["role"] == "student")
@@ -47,7 +66,11 @@ with sync_playwright() as p:
     expect(page.get_by_label("Account type").get_by_role("option", name="Manager", exact=True)).to_have_count(0)
     expect(page.get_by_label("Account type").get_by_role("option", name="Teacher", exact=True)).to_have_count(1)
     expect(page.get_by_role("link", name="Forgot password?")).to_have_class(re.compile("btn"))
+<<<<<<< HEAD
+    page.get_by_label("Email").fill(ADMIN_EMAIL)
+=======
     page.get_by_label("Email").fill("sonu.patel@jtdfoundation.org")
+>>>>>>> origin/main
     page.get_by_label("Password").fill(ADMIN_PW)
     page.get_by_role("button", name="Log in").click()
     page.wait_for_url("**/change-password")
