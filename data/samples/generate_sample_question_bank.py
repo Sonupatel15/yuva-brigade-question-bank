@@ -4,8 +4,13 @@
 Outputs (paths relative to the repository root):
   data/samples/sample_question_bank_indian_history.xlsx  100 MCQs + 20 descriptive, difficulties 1-5, 7 untagged rows
   data/samples/sample_import_duplicates_test.xlsx     13 rows with an "Expected Result" column
+<<<<<<< HEAD
   tests/fixtures/*.json                              fixtures for the TypeScript import tests
   public/templates/question_bank_template.xlsx     empty two-sheet template with drop-downs + Instructions
+=======
+  apps/api/internal/httpapi/testdata/*.json           fixtures for the Go import tests
+  apps/web/public/templates/question_bank_template.xlsx  empty two-sheet template with drop-downs + Instructions
+>>>>>>> origin/main
 
 Usage:  python data/samples/generate_sample_question_bank.py      (requires openpyxl)
 """
@@ -315,14 +320,22 @@ def main():
     samples = os.path.join(ROOT, "data", "samples")
     os.makedirs(samples, exist_ok=True)
 
+<<<<<<< HEAD
     web_tpl = os.path.join(ROOT, "public", "templates")
+=======
+    web_tpl = os.path.join(ROOT, "apps", "web", "public", "templates")
+>>>>>>> origin/main
     os.makedirs(web_tpl, exist_ok=True)
     workbook([], []).save(os.path.join(web_tpl, "question_bank_template.xlsx"))
     workbook(mcq, desc).save(os.path.join(samples, "sample_question_bank_indian_history.xlsx"))
     dmcq, ddesc = duplicates_rows(mcq, desc)
     workbook(dmcq, ddesc, expected=True).save(os.path.join(samples, "sample_import_duplicates_test.xlsx"))
 
+<<<<<<< HEAD
     fixtures = os.path.join(ROOT, "tests", "fixtures")
+=======
+    fixtures = os.path.join(ROOT, "apps", "api", "internal", "httpapi", "testdata")
+>>>>>>> origin/main
     os.makedirs(fixtures, exist_ok=True)
     with open(os.path.join(fixtures, "sample_bank.json"), "w", encoding="utf-8") as f:
         json.dump({"mcq": [api_mcq(r, i + 2) for i, r in enumerate(mcq)], "descriptive": [api_desc(r, i + 2) for i, r in enumerate(desc)]}, f, ensure_ascii=False, indent=1)

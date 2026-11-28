@@ -7,6 +7,7 @@ import { matchPath, navigate, useLocation } from "../lib/router";
 import { Layout } from "./Layout";
 
 const pages = {
+  Home: lazy(() => import("../features/home/Home")),
   Login: lazy(() => import("../features/auth/AuthPages").then((m) => ({ default: m.LoginPage }))),
   Register: lazy(() => import("../features/auth/AuthPages").then((m) => ({ default: m.RegisterPage }))),
   VerifyEmail: lazy(() => import("../features/auth/AuthPages").then((m) => ({ default: m.VerifyEmailPage }))),
@@ -52,6 +53,7 @@ interface Route {
 }
 
 const routes: Route[] = [
+  { path: "/", kind: "public", render: () => <pages.Home /> },
   { path: "/login", kind: "public", render: () => <pages.Login /> },
   { path: "/register", kind: "public", render: () => <pages.Register /> },
   { path: "/verify-email", kind: "public", render: () => <pages.VerifyEmail /> },

@@ -1,0 +1,7 @@
+[
+  { "email": "sonu.patel@jtdfoundation.org", "fullName": "Sonu Patel", "role": "admin", "password": "" },
+  { "email": "paper-author1@example.test", "fullName": "Demo Paper Author One", "role": "setter", "password": "" },
+  { "email": "paper-author2@example.test", "fullName": "Demo Paper Author Two", "role": "setter", "password": "" },
+  { "email": "student1@example.test", "fullName": "Demo Student One", "role": "student", "password": "", "rollNumber": "DEMO-01" },
+  { "email": "student2@example.test", "fullName": "Demo Student Two", "role": "student", "password": "", "rollNumber": "DEMO-02" }
+]

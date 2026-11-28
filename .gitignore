@@ -30,6 +30,7 @@ test-results/
 *.db
 *.db-wal
 *.db-shm
+<<<<<<< HEAD
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
@@ -41,3 +42,19 @@ test-results/
 
 # Local release archives
 /question-paper-platform*.zip
+=======
+apps/api/.dev.vars
+apps/api/.*.vars
+!apps/api/.dev.vars.example
+apps/web/.env.local
+config/seed.local.json
+config/setup-status.json
+.wrangler/
+*.key
+coverage/
+*.tsbuildinfo
+__pycache__/
+*.pyc
+playwright-report/
+test-results/
+>>>>>>> origin/main

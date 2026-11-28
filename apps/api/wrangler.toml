@@ -1,0 +1,83 @@
+# qp-api: Go -> WebAssembly on Cloudflare Workers (github.com/syumai/workers).
+# The Worker is compiled by CI; verify managed bindings and SMTP in staging before production.
+name = "qp-api"
+main = "./build/worker.mjs"
+compatibility_date = "2026-11-01"
+
+[build]
+command = "node ./build-worker.mjs"
+
+[triggers]
+crons = ["*/30 * * * *", "0 2 * * *"]
+
+# Standalone deployment: one origin for the web app, API, and cookies.
+[env.workers-dev]
+name = "qp-platform"
+workers_dev = true
+preview_urls = false
+d1_databases = [{ binding = "DB", database_name = "qp-workers-dev", database_id = "00000000-0000-0000-0000-000000000000", migrations_dir = "../../db/migrations" }]
+r2_buckets = [{ binding = "FILES", bucket_name = "qp-files-workers-dev" }]
+
+[env.workers-dev.assets]
+directory = "../web/dist"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api", "/api/*"]
+
+[env.workers-dev.vars]
+APP_ENV = "production"
+PUBLIC_ORIGIN = "https://qp-platform.<account-subdomain>.workers.dev"
+MIN_SCHEMA_VERSION = "8"
+PASSWORD_HASHING_ENABLED = "true"
+PASSWORD_SCHEME = "pbkdf2_sha256"
+PBKDF2_ITERATIONS = "100000"
+ADMIN_EMAIL = ""
+SELF_REGISTRATION_ENABLED = "false"
+MAIL_MODE = "smtp"
+SMTP_HOST = "smtp.gmail.com"
+SMTP_PORT = "465"
+# TURNSTILE_SITE_KEY = "" # Set alongside the TURNSTILE_SECRET if using Turnstile.
+
+[env.staging]
+name = "qp-api-staging"
+workers_dev = false
+preview_urls = false
+# routes = [{ pattern = "staging.<your-domain>/api/*", zone_name = "<your-domain>" }]
+d1_databases = [{ binding = "DB", database_name = "qp-staging", database_id = "<from: npx wrangler d1 create qp-staging>", migrations_dir = "../../db/migrations" }]
+r2_buckets = [{ binding = "FILES", bucket_name = "qp-files-staging" }]
+[env.staging.vars]
+APP_ENV = "staging"
+PUBLIC_ORIGIN = "https://staging.<your-domain>"
+MIN_SCHEMA_VERSION = "8"
+PASSWORD_HASHING_ENABLED = "true"
+PASSWORD_SCHEME = "pbkdf2_sha256"
+PBKDF2_ITERATIONS = "100000"
+ADMIN_EMAIL = "sonu.patel@jtdfoundation.org"
+SELF_REGISTRATION_ENABLED = "true"
+MAIL_MODE = "smtp"
+SMTP_HOST = "smtp.gmail.com"
+SMTP_PORT = "465"
+# TURNSTILE_SITE_KEY = "" # Set alongside the TURNSTILE_SECRET if using Turnstile.
+
+[env.production]
+name = "qp-api"
+workers_dev = false
+preview_urls = false
+# routes = [{ pattern = "<your-domain>/api/*", zone_name = "<your-domain>" }]
+d1_databases = [{ binding = "DB", database_name = "qp-prod", database_id = "<from: npx wrangler d1 create qp-prod>", migrations_dir = "../../db/migrations" }]
+r2_buckets = [{ binding = "FILES", bucket_name = "qp-files-prod" }]
+[env.production.vars]
+APP_ENV = "production"
+PUBLIC_ORIGIN = "https://<your-domain>"
+MIN_SCHEMA_VERSION = "8"
+PASSWORD_HASHING_ENABLED = "true"
+PASSWORD_SCHEME = "pbkdf2_sha256"
+PBKDF2_ITERATIONS = "100000"
+ADMIN_EMAIL = "sonu.patel@jtdfoundation.org"
+SELF_REGISTRATION_ENABLED = "true"
+MAIL_MODE = "smtp"
+SMTP_HOST = "smtp.gmail.com"
+SMTP_PORT = "465"
+# TURNSTILE_SITE_KEY = "" # Set alongside the TURNSTILE_SECRET if using Turnstile.
+
+# Secrets (never in this file):  npx wrangler secret put <NAME> --env staging|production
+#   JWT_PRIVATE_KEY_CURRENT, JWT_PRIVATE_KEY_PREVIOUS, ADMIN_DEFAULT_PASSWORD, MAIL_SENDERS, TURNSTILE_SECRET
