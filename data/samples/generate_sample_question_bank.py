@@ -2,21 +2,16 @@
 """Regenerates every sample data file from one source of truth (spec 23.1).
 
 Outputs (paths relative to the repository root):
-  data/samples/question_bank_template.xlsx            empty two-sheet template with drop-downs + Instructions
   data/samples/sample_question_bank_indian_history.xlsx  100 MCQs + 20 descriptive, difficulties 1-5, 7 untagged rows
   data/samples/sample_import_duplicates_test.xlsx     13 rows with an "Expected Result" column
-  db/seeds/test_questions_seed.sql                    loads the sample rows into the two test tables
-  apps/api/internal/service/testdata_seed.json        same rows, embedded in the API for "Reset test data"
   apps/api/internal/httpapi/testdata/*.json           fixtures for the Go import tests
-  apps/web/public/templates/question_bank_template.xlsx  template served by the import screen (IMP-09)
+  apps/web/public/templates/question_bank_template.xlsx  empty two-sheet template with drop-downs + Instructions
 
 Usage:  python data/samples/generate_sample_question_bank.py      (requires openpyxl)
 """
 import json
 import os
 import random
-import uuid
-from datetime import datetime, timezone
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
@@ -27,9 +22,9 @@ SOURCE = "Sample dataset v2"
 
 MCQ_HEADERS = ["Sl No", "Questions", "Option 1", "Option 2", "Option 3", "Option 4", "Correct Answer",
                "Difficulty Level (1-5)", "Marks", "Notes/Comment"]
-MCQ_EXTRA = ["Option 5", "Option 6", "Subject", "Topic", "Tags", "Explanation", "Source"]
+MCQ_EXTRA = ["Option 5", "Option 6", "Subjects", "Topics", "Tags", "Explanation", "Negative Marks", "Language"]
 DESC_HEADERS = ["Sl No", "Questions", "Answers", "Difficulty Level (1-5)", "Marks", "Notes/Comment"]
-DESC_EXTRA = ["Subject", "Topic", "Tags", "Source"]
+DESC_EXTRA = ["Subjects", "Topics", "Tags", "Language"]
 
 DARK = PatternFill("solid", fgColor="0F4C5C")
 LIGHT = PatternFill("solid", fgColor="5FA8B5")
@@ -221,7 +216,10 @@ def instructions(wb):
         ("Difficulty Level (1-5): 1 very easy, 3 moderate, 5 very hard.", False),
         ("Marks: positive number with up to 2 decimals. Blank = 1 for MCQs and 5 for descriptive questions.", False),
         ("Notes/Comment: internal note for setters; never printed on the question paper.", False),
-        ("Subject, Topic, Tags: optional. Separate tags with semicolons, e.g. savarkar; 1857. Blank = 'Untagged (Others)'.", False),
+        ("Subjects, Topics, Tags: optional. Separate multiple values with semicolons.", False),
+        ("Use Subject > Topic for a linked topic, or > Topic for a shared topic. An unqualified topic belongs to the sole subject if there is one; otherwise it is shared.", False),
+        ("Negative Marks: optional MCQ deduction for a wrong answer, 0 to 100 with up to 2 decimals. Blank = 0.", False),
+        ("Language: optional. Use English, Kannada, Hindi, Tamil, Telugu, Malayalam, Marathi, Bengali, or Urdu. Blank = Unspecified.", False),
         ("Answers (descriptive): model answer or marking points, up to 10,000 characters. Printed only in the answer key.", False),
         ("Limits: 5 MB and 5,000 rows per file. Duplicates are detected and never inserted.", False),
     ]
@@ -234,12 +232,12 @@ def instructions(wb):
 def mcq_cells(r):
     opts = r["options"] + [""] * (6 - len(r["options"]))
     return [r["slNo"], r["question"], opts[0], opts[1], opts[2], opts[3], r["correct"], r["difficulty"],
-            r["marks"], r["notes"], opts[4], opts[5], r["subject"], r["topic"], r["tags"], r["explanation"], r["source"]]
+            r["marks"], r["notes"], opts[4], opts[5], r["subject"], r["topic"], r["tags"], r["explanation"], r.get("negativeMark", ""), r.get("language", "")]
 
 
 def desc_cells(r):
     return [r["slNo"], r["question"], r["answer"], r["difficulty"], r["marks"], r["notes"],
-            r["subject"], r["topic"], r["tags"], r["source"]]
+            r["subject"], r["topic"], r["tags"], r.get("language", "")]
 
 
 def workbook(mcq, desc, expected=None):
@@ -307,14 +305,6 @@ def api_desc(r, row):
             "marks": str(r["marks"]), "notes": r["notes"], "subject": r["subject"], "topic": r["topic"], "tags": r["tags"], "source": r["source"]}
 
 
-def sql_str(v):
-    if v is None or v == "":
-        return "NULL"
-    if isinstance(v, (int, float)):
-        return str(v)
-    return "'" + str(v).replace("'", "''") + "'"
-
-
 def main():
     rng = random.Random(2026)
     mcq = shuffled_mcq(rng)
@@ -325,47 +315,12 @@ def main():
     samples = os.path.join(ROOT, "data", "samples")
     os.makedirs(samples, exist_ok=True)
 
-    workbook([], []).save(os.path.join(samples, "question_bank_template.xlsx"))
     web_tpl = os.path.join(ROOT, "apps", "web", "public", "templates")
     os.makedirs(web_tpl, exist_ok=True)
     workbook([], []).save(os.path.join(web_tpl, "question_bank_template.xlsx"))
     workbook(mcq, desc).save(os.path.join(samples, "sample_question_bank_indian_history.xlsx"))
     dmcq, ddesc = duplicates_rows(mcq, desc)
     workbook(dmcq, ddesc, expected=True).save(os.path.join(samples, "sample_import_duplicates_test.xlsx"))
-
-    # Seed SQL for the test tables
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-    lines = ["-- Generated by data/samples/generate_sample_question_bank.py. Loads the editable test tables (spec 3.6).",
-             "-- Apply with: npx wrangler d1 execute qp-staging --remote --file db/seeds/test_questions_seed.sql",
-             "-- or use the 'Reset test data' button / `qpctl test-data reset`, which loads the same rows."]
-    for r in mcq:
-        o = r["options"] + [""] * (6 - len(r["options"]))
-        vals = [str(uuid.uuid4()), r["slNo"], r["question"], *o, r["correct"], r["difficulty"], r["marks"], r["notes"],
-                r["subject"], r["topic"], r["tags"], r["explanation"], r["source"], now, now]
-        lines.append("INSERT INTO test_mcq_questions(id, sl_no, question, option_1, option_2, option_3, option_4, option_5, option_6, "
-                     "correct_answer, difficulty, marks, notes, subject, topic, tags, explanation, source, created_at, updated_at) VALUES ("
-                     + ", ".join(sql_str(v) for v in vals) + ");")
-    for r in desc:
-        vals = [str(uuid.uuid4()), r["slNo"], r["question"], r["answer"], r["difficulty"], r["marks"], r["notes"],
-                r["subject"], r["topic"], r["tags"], r["source"], now, now]
-        lines.append("INSERT INTO test_descriptive_questions(id, sl_no, question, answer, difficulty, marks, notes, subject, topic, tags, "
-                     "source, created_at, updated_at) VALUES (" + ", ".join(sql_str(v) for v in vals) + ");")
-    with open(os.path.join(ROOT, "db", "seeds", "test_questions_seed.sql"), "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-
-    seed = {"mcq": [], "descriptive": []}
-    for r in mcq:
-        o = r["options"] + [""] * (6 - len(r["options"]))
-        seed["mcq"].append({"slNo": r["slNo"], "question": r["question"], "option1": o[0], "option2": o[1], "option3": o[2], "option4": o[3],
-                            "option5": o[4], "option6": o[5], "correctAnswer": r["correct"], "difficulty": r["difficulty"],
-                            "marks": r["marks"], "notes": r["notes"], "subject": r["subject"], "topic": r["topic"], "tags": r["tags"],
-                            "explanation": r["explanation"], "source": r["source"]})
-    for r in desc:
-        seed["descriptive"].append({"slNo": r["slNo"], "question": r["question"], "answer": r["answer"], "difficulty": r["difficulty"],
-                                    "marks": r["marks"], "notes": r["notes"], "subject": r["subject"], "topic": r["topic"],
-                                    "tags": r["tags"], "source": r["source"]})
-    with open(os.path.join(ROOT, "apps", "api", "internal", "service", "testdata_seed.json"), "w", encoding="utf-8") as f:
-        json.dump(seed, f, ensure_ascii=False, indent=1)
 
     fixtures = os.path.join(ROOT, "apps", "api", "internal", "httpapi", "testdata")
     os.makedirs(fixtures, exist_ok=True)
@@ -376,7 +331,7 @@ def main():
                    "descriptive": [dict(api_desc(r, i + 2), expected=r["expected"]) for i, r in enumerate(ddesc)]}, f, ensure_ascii=False, indent=1)
     by_diff = {d: sum(1 for r in mcq if r["difficulty"] == d) for d in range(1, 6)}
     print("MCQs per difficulty:", by_diff, "| descriptive:", len(desc), "| untagged rows:", untagged)
-    print("Wrote sample files, seed SQL and fixtures.")
+    print("Wrote sample files and import fixtures.")
 
 
 if __name__ == "__main__":

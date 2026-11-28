@@ -12,17 +12,18 @@ import (
 // RenderModel is the single source for DOCX, print/PDF and ZIP built in the browser (spec 19.1).
 // For kind=question_paper the answer, explanation and notes are omitted on the server.
 type RenderModel struct {
-	Kind     string         `json:"kind"`
-	SetCode  string         `json:"setCode"`
-	PublicID string         `json:"publicId"`
-	Template RenderTemplate `json:"template"`
-	Paper    RenderPaper    `json:"paper"`
+	Kind     string          `json:"kind"`
+	SetCode  string          `json:"setCode"`
+	PublicID string          `json:"publicId"`
+	Template RenderTemplate  `json:"template"`
+	Paper    RenderPaper     `json:"paper"`
 	Sections []RenderSection `json:"sections"`
 }
 
 // RenderTemplate carries branding.
 type RenderTemplate struct {
 	Logos           []RenderLogo `json:"logos"`
+	LogoScale       int          `json:"logoScale,omitempty"`
 	Institution     string       `json:"institution"`
 	Address         string       `json:"address"`
 	HeaderLines     []string     `json:"headerLines"`
@@ -65,13 +66,14 @@ type RenderSection struct {
 
 // RenderItem is one numbered question.
 type RenderItem struct {
-	Number      int            `json:"number"`
-	Text        string         `json:"text"`
-	Marks       float64        `json:"marks"`
-	Multi       bool           `json:"multi,omitempty"`
-	Options     []RenderOption `json:"options,omitempty"`
-	AnswerLines int            `json:"answerLines,omitempty"`
-	Answer      *RenderAnswer  `json:"answer,omitempty"`
+	Number       int            `json:"number"`
+	Text         string         `json:"text"`
+	Marks        float64        `json:"marks"`
+	NegativeMark float64        `json:"negativeMark,omitempty"`
+	Multi        bool           `json:"multi,omitempty"`
+	Options      []RenderOption `json:"options,omitempty"`
+	AnswerLines  int            `json:"answerLines,omitempty"`
+	Answer       *RenderAnswer  `json:"answer,omitempty"`
 }
 
 // RenderOption is a labelled option.
@@ -128,7 +130,7 @@ func (s *Service) BuildRenderModel(ctx context.Context, a *Actor, paperID, setCo
 	m := &RenderModel{Kind: kind, SetCode: setCode, PublicID: p.PublicID,
 		Template: RenderTemplate{Institution: st.Institution, Address: st.Address, HeaderLines: st.HeaderLines, Instructions: st.Instructions,
 			Footer: st.Footer, PageNumbers: st.PageNumbers, PageSize: st.PageSize, FontSize: st.FontSize, OptionLayout: st.OptionLayout,
-			ShowMarks: st.ShowMarks, CandidateFields: st.CandidateFields, Logos: []RenderLogo{}},
+			ShowMarks: st.ShowMarks, CandidateFields: st.CandidateFields, Logos: []RenderLogo{}, LogoScale: st.LogoScale},
 		Paper: RenderPaper{Title: p.Details.Title, Exam: p.Details.ExamName, Class: p.Details.ClassName, Subject: p.Details.Subject,
 			Date: p.Details.Date, DurationMinutes: p.Details.DurationMinutes, TotalMarks: p.TotalMarks, Instructions: p.Details.Instructions},
 		Sections: []RenderSection{}}
@@ -148,7 +150,7 @@ func (s *Service) BuildRenderModel(ctx context.Context, a *Actor, paperID, setCo
 				continue
 			}
 			number++
-			ri := RenderItem{Number: number, Text: it.Stem, Marks: it.Marks, Multi: it.Type == domain.TypeMCQMulti}
+			ri := RenderItem{Number: number, Text: it.Stem, Marks: it.Marks, NegativeMark: it.NegativeMark, Multi: it.Type == domain.TypeMCQMulti}
 			sec.TotalMarks += it.Marks
 			if it.Section == "mcq" {
 				perm := order.Options[id]
@@ -190,6 +192,12 @@ func (s *Service) BuildRenderModel(ctx context.Context, a *Actor, paperID, setCo
 		}
 		sec.TotalMarks = domain.Round2(sec.TotalMarks)
 		if len(sec.Items) > 0 {
+			for _, item := range sec.Items {
+				if item.NegativeMark > 0 {
+					sec.Instructions = strings.TrimSpace(sec.Instructions + "\nWrong answers lose the amount shown. Unanswered questions lose no marks.")
+					break
+				}
+			}
 			m.Sections = append(m.Sections, sec)
 		}
 	}

@@ -17,8 +17,9 @@ type TemplateSettings struct {
 	Institution           string   `json:"institution"`
 	Address               string   `json:"address"`
 	HeaderLines           []string `json:"headerLines"`
-	LogoLeftPosition      string   `json:"logoLeftPosition"`  // left | centre | right
-	LogoRightPosition     string   `json:"logoRightPosition"` // left | centre | right
+	LogoLeftPosition      string   `json:"logoLeftPosition"`    // left | centre | right
+	LogoRightPosition     string   `json:"logoRightPosition"`   // left | centre | right
+	LogoScale             int      `json:"logoScale,omitempty"` // percent of the standard logo box
 	Instructions          string   `json:"instructions"`
 	SectionAInstructions  string   `json:"sectionAInstructions"`
 	SectionBInstructions  string   `json:"sectionBInstructions"`
@@ -47,6 +48,11 @@ func DefaultTemplateSettings() TemplateSettings {
 }
 
 func (t *TemplateSettings) normalise() {
+	switch t.LogoScale {
+	case 50, 75, 100, 125:
+	default:
+		t.LogoScale = 0 // existing templates use the standard size
+	}
 	if t.PageSize != "Letter" {
 		t.PageSize = "A4"
 	}
@@ -74,18 +80,23 @@ func (t *TemplateSettings) normalise() {
 
 // TemplateView is a branding template.
 type TemplateView struct {
-	ID        string           `json:"id"`
-	Name      string           `json:"name"`
-	IsDefault bool             `json:"isDefault"`
-	HasLogo   map[string]bool  `json:"hasLogo"`
-	Settings  TemplateSettings `json:"settings"`
-	UpdatedAt string           `json:"updatedAt"`
-	Version   int              `json:"version"`
+	StaffAccess
+	AdminCreated      bool             `json:"adminCreated"`
+	ID                string           `json:"id"`
+	Name              string           `json:"name"`
+	IsDefault         bool             `json:"isDefault"`
+	IsPersonalDefault bool             `json:"isPersonalDefault"`
+	CreatedBy         string           `json:"createdBy"`
+	HasLogo           map[string]bool  `json:"hasLogo"`
+	Settings          TemplateSettings `json:"settings"`
+	UpdatedAt         string           `json:"updatedAt"`
+	Version           int              `json:"version"`
 }
 
 func templateFromRow(r store.Row) TemplateView {
-	t := TemplateView{ID: r.Str("id"), Name: r.Str("name"), IsDefault: r.Bool("is_default"), UpdatedAt: r.Str("updated_at"),
+	t := TemplateView{ID: r.Str("id"), Name: r.Str("name"), IsDefault: r.Bool("is_default"), IsPersonalDefault: r.Bool("is_personal_default"), CreatedBy: r.Str("created_by"), UpdatedAt: r.Str("updated_at"),
 		Version: r.Int("version"), HasLogo: map[string]bool{"left": r.Str("logo_left_key") != "", "right": r.Str("logo_right_key") != ""}}
+	t.AdminCreated = r.Bool("admin_created")
 	t.Settings = DefaultTemplateSettings()
 	_ = r.JSON("settings_json", &t.Settings)
 	t.Settings.normalise()
@@ -104,16 +115,60 @@ func (s *Service) ensureDefaultTemplate(ctx context.Context, actorID string) err
 }
 
 // ListTemplates returns all templates, default first.
-func (s *Service) ListTemplates(ctx context.Context) ([]TemplateView, error) {
-	rows, err := s.DB.Query(ctx, "SELECT * FROM templates WHERE deleted_at IS NULL ORDER BY is_default DESC, lower(name)")
+func (s *Service) ListTemplates(ctx context.Context, a *Actor) ([]TemplateView, error) {
+	rows, err := s.DB.Query(ctx, `SELECT t.*, d.user_id IS NOT NULL AS is_personal_default
+		FROM templates t LEFT JOIN personal_template_defaults d ON d.template_id = t.id AND d.user_id = ?
+		WHERE t.deleted_at IS NULL ORDER BY t.is_default DESC, lower(t.name)`, a.UserID)
 	if err != nil {
 		return nil, err
 	}
 	out := []TemplateView{}
 	for _, r := range rows {
-		out = append(out, templateFromRow(r))
+		t := templateFromRow(r)
+		t.StaffAccess, _, err = s.staffAccess(ctx, a, "templates", t.ID, t.CreatedBy)
+		if err != nil {
+			return nil, err
+		}
+		if !a.Can(domain.PermTemplatesManage) && (r.Bool("admin_created") || t.IsDefault) {
+			t.CanEdit = false
+		}
+		out = append(out, t)
 	}
 	return out, nil
+}
+
+func (s *Service) personalTemplateID(ctx context.Context, a *Actor) (string, error) {
+	r, err := s.DB.One(ctx, `SELECT t.id FROM personal_template_defaults d JOIN templates t ON t.id = d.template_id
+		WHERE d.user_id = ? AND t.deleted_at IS NULL`, a.UserID)
+	return r.Str("id"), err
+}
+
+func (s *Service) SetPersonalTemplate(ctx context.Context, a *Actor, id string) error {
+	if id == "" {
+		_, err := s.DB.Exec(ctx, "DELETE FROM personal_template_defaults WHERE user_id = ?", a.UserID)
+		return err
+	}
+	if _, err := s.loadTemplate(ctx, id); err != nil {
+		return err
+	}
+	_, err := s.DB.Exec(ctx, `INSERT INTO personal_template_defaults (user_id, template_id) VALUES (?, ?)
+		ON CONFLICT(user_id) DO UPDATE SET template_id = excluded.template_id`, a.UserID, id)
+	return err
+}
+
+func (s *Service) loadEditableTemplate(ctx context.Context, a *Actor, id string) (store.Row, error) {
+	r, err := s.loadTemplate(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	access, _, err := s.staffAccess(ctx, a, "templates", r.Str("id"), r.Str("created_by"))
+	if err != nil {
+		return nil, err
+	}
+	if !access.CanEdit || (!a.Can(domain.PermTemplatesManage) && (r.Bool("admin_created") || r.Bool("is_default"))) {
+		return nil, domain.ErrForbidden("You cannot edit this template")
+	}
+	return r, nil
 }
 
 func (s *Service) loadTemplate(ctx context.Context, id string) (store.Row, error) {
@@ -143,6 +198,9 @@ type TemplateInput struct {
 
 // CreateTemplate adds a template (TPL-06).
 func (s *Service) CreateTemplate(ctx context.Context, a *Actor, in TemplateInput) (TemplateView, error) {
+	if in.IsDefault && !a.Can(domain.PermTemplatesManage) {
+		return TemplateView{}, domain.ErrForbidden("Only administrators can set the platform default")
+	}
 	if strings.TrimSpace(in.Name) == "" {
 		return TemplateView{}, domain.ErrInvalid("name", "Name is required")
 	}
@@ -154,8 +212,8 @@ func (s *Service) CreateTemplate(ctx context.Context, a *Actor, in TemplateInput
 		stmts = append(stmts, store.S("UPDATE templates SET is_default = 0 WHERE is_default = 1"))
 	}
 	stmts = append(stmts,
-		store.S(`INSERT INTO templates(id, name, is_default, settings_json, created_at, created_by, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			id, strings.TrimSpace(in.Name), in.IsDefault, store.MustJSON(in.Settings), now, a.UserID, now, a.UserID),
+		store.S(`INSERT INTO templates(id, name, is_default, settings_json, created_at, created_by, updated_at, updated_by, admin_created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, strings.TrimSpace(in.Name), in.IsDefault, store.MustJSON(in.Settings), now, a.UserID, now, a.UserID, a.Can(domain.PermTemplatesManage)),
 		s.audit(a, "templates.create", "template", id, nil, in))
 	if err := s.DB.Batch(ctx, stmts...); err != nil {
 		return TemplateView{}, err
@@ -169,9 +227,12 @@ func (s *Service) CreateTemplate(ctx context.Context, a *Actor, in TemplateInput
 
 // UpdateTemplate edits a template with optimistic locking.
 func (s *Service) UpdateTemplate(ctx context.Context, a *Actor, id string, in TemplateInput) (TemplateView, error) {
-	cur, err := s.loadTemplate(ctx, id)
+	cur, err := s.loadEditableTemplate(ctx, a, id)
 	if err != nil {
 		return TemplateView{}, err
+	}
+	if in.IsDefault && !a.Can(domain.PermTemplatesManage) {
+		return TemplateView{}, domain.ErrForbidden("Only administrators can set the platform default")
 	}
 	if in.Version != 0 && in.Version != cur.Int("version") {
 		return TemplateView{}, domain.ErrVersionConflict(templateFromRow(cur))
@@ -205,9 +266,12 @@ func (s *Service) UpdateTemplate(ctx context.Context, a *Actor, id string, in Te
 
 // DeleteTemplate soft-deletes a non-default template.
 func (s *Service) DeleteTemplate(ctx context.Context, a *Actor, id string) error {
-	cur, err := s.loadTemplate(ctx, id)
+	cur, err := s.loadEditableTemplate(ctx, a, id)
 	if err != nil {
 		return err
+	}
+	if !a.Can(domain.PermTemplatesManage) && cur.Str("created_by") != a.UserID {
+		return domain.ErrForbidden("Only the owner or an administrator can delete this template")
 	}
 	if cur.Bool("is_default") {
 		return domain.ErrConflict("Make another template the default before deleting this one")
@@ -225,7 +289,7 @@ type LogoInput struct {
 
 // UploadLogo stores a logo in object storage after checking magic bytes (spec 21).
 func (s *Service) UploadLogo(ctx context.Context, a *Actor, id string, in LogoInput) (TemplateView, error) {
-	if _, err := s.loadTemplate(ctx, id); err != nil {
+	if _, err := s.loadEditableTemplate(ctx, a, id); err != nil {
 		return TemplateView{}, err
 	}
 	col := "logo_left_key"

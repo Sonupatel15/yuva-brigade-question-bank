@@ -1,3 +1,11 @@
+import type { Role } from "./types";
+
+export const roleLabel: Record<Role, string> = {
+  admin: "Administrator",
+  setter: "Teacher",
+  student: "Student",
+};
+
 export function fmtDate(iso?: string | null): string {
   if (!iso) return "-";
   const d = new Date(iso);

@@ -84,6 +84,7 @@ export function JoinPage({ code }: { code?: string }): JSX.Element {
         <dt>Questions</dt><dd>{info.questionCount} ({fmtMarks(info.totalMarks)} marks)</dd>
         <dt>Time limit</dt><dd>{info.durationMinutes ? `${info.durationMinutes} minutes` : "None"}{info.closesAt ? `, closes ${fmtDateTime(info.closesAt)}` : ""}</dd>
         {info.negativeMark > 0 ? <><dt>Negative marking</dt><dd>-{info.negativeMark} per wrong MCQ (unanswered: 0)</dd></> : null}
+        {info.hasQuestionDeductions ? <><dt>Negative marking</dt><dd>Some MCQs deduct marks for wrong answers. Any deduction is shown on the question.</dd></> : null}
         <dt>Status</dt><dd>{info.status}</dd>
       </dl>
       {info.closesAt && info.durationMinutes ? <div className="alert info small">If you start late you get only the time left before closing.</div> : null}

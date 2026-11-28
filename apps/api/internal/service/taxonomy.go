@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"qpp/api/internal/domain"
+	"qpp/api/internal/excel"
 	"qpp/api/internal/platform"
 	"qpp/api/internal/store"
 )
@@ -28,7 +29,7 @@ type Taxonomy struct {
 // ListTaxonomy returns subjects, topics and tags with active question counts.
 func (s *Service) ListTaxonomy(ctx context.Context) (Taxonomy, error) {
 	t := Taxonomy{Subjects: []TaxonomyItem{}, Topics: []TaxonomyItem{}, Tags: []TaxonomyItem{}}
-	rows, err := s.DB.Query(ctx, `SELECT s.id, s.name, (SELECT COUNT(*) FROM questions q WHERE q.subject_id = s.id AND q.deleted_at IS NULL) AS n
+	rows, err := s.DB.Query(ctx, `SELECT s.id, s.name, (SELECT COUNT(*) FROM question_subjects x JOIN questions q ON q.id = x.question_id WHERE x.subject_id = s.id AND q.deleted_at IS NULL) AS n
 		FROM subjects s WHERE s.deleted_at IS NULL ORDER BY lower(s.name)`)
 	if err != nil {
 		return t, err
@@ -36,7 +37,7 @@ func (s *Service) ListTaxonomy(ctx context.Context) (Taxonomy, error) {
 	for _, r := range rows {
 		t.Subjects = append(t.Subjects, TaxonomyItem{ID: r.Str("id"), Name: r.Str("name"), Count: r.Int("n")})
 	}
-	rows, err = s.DB.Query(ctx, `SELECT tp.id, tp.name, tp.subject_id, (SELECT COUNT(*) FROM questions q WHERE q.topic_id = tp.id AND q.deleted_at IS NULL) AS n
+	rows, err = s.DB.Query(ctx, `SELECT tp.id, tp.name, tp.subject_id, (SELECT COUNT(*) FROM question_topics x JOIN questions q ON q.id = x.question_id WHERE x.topic_id = tp.id AND q.deleted_at IS NULL) AS n
 		FROM topics tp WHERE tp.deleted_at IS NULL ORDER BY lower(tp.name)`)
 	if err != nil {
 		return t, err
@@ -117,6 +118,43 @@ type taxResolver struct {
 
 func newTaxResolver(s *Service, a *Actor) *taxResolver {
 	return &taxResolver{s: s, a: a, subjects: map[string]string{}, topics: map[string]string{}, tagIDs: map[string]string{}}
+}
+
+func (t *taxResolver) classifications(ctx context.Context, subjects, topics string) ([]string, []string, error) {
+	var ss, ts []string
+	for _, name := range excel.SplitClassifications(subjects) {
+		id, err := t.subject(ctx, name)
+		if err != nil {
+			return nil, nil, err
+		}
+		if id == nil {
+			return nil, nil, domain.ErrInvalid("subject", "Subject could not be resolved")
+		}
+		ss = append(ss, *id)
+	}
+	for _, entry := range excel.SplitClassifications(topics) {
+		var parent *string
+		name := entry
+		if prefix, topic, ok := strings.Cut(entry, ">"); ok {
+			var err error
+			parent, err = t.subject(ctx, prefix)
+			if err != nil {
+				return nil, nil, err
+			}
+			name = topic
+		} else if len(ss) == 1 {
+			parent = &ss[0]
+		}
+		id, err := t.topic(ctx, parent, name)
+		if err != nil {
+			return nil, nil, err
+		}
+		if id == nil {
+			return nil, nil, domain.ErrInvalid("topic", "Topic could not be resolved")
+		}
+		ts = append(ts, *id)
+	}
+	return ss, ts, nil
 }
 
 func (t *taxResolver) subject(ctx context.Context, name string) (*string, error) {

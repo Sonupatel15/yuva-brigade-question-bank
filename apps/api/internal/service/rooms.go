@@ -14,33 +14,36 @@ import (
 
 // RoomView is an online session as seen by staff.
 type RoomView struct {
-	ID                 string     `json:"id"`
-	PaperID            string     `json:"paperId"`
-	PaperPublicID      string     `json:"paperPublicId"`
-	PaperTitle         string     `json:"paperTitle"`
-	Code               string     `json:"code"`
-	Title              string     `json:"title"`
-	Status             string     `json:"status"`
-	OpensAt            *string    `json:"opensAt"`
-	ClosesAt           *string    `json:"closesAt"`
-	DurationMinutes    *int       `json:"durationMinutes"`
-	OpenedAt           *string    `json:"openedAt"`
-	ClosedAt           *string    `json:"closedAt"`
-	AccessMode         string     `json:"accessMode"`
-	SetMode            string     `json:"setMode"`
-	SetCode            *string    `json:"setCode"`
-	MaxAttempts        int        `json:"maxAttempts"`
-	ShuffleQuestions   bool       `json:"shuffleQuestions"`
-	ShuffleOptions     bool       `json:"shuffleOptions"`
-	NegativeMark       float64    `json:"negativeMark"`
-	ResultsVisibility  string     `json:"resultsVisibility"`
-	ShowCorrectAnswers bool       `json:"showCorrectAnswers"`
-	CreatedAt          string     `json:"createdAt"`
-	CreatedBy          string     `json:"createdBy"`
-	CreatedByName      string     `json:"createdByName,omitempty"`
-	Version            int        `json:"version"`
-	Counts             RoomCounts `json:"counts"`
-	ServerTime         string     `json:"serverTime"`
+	StaffAccess
+	PaperSets             []string   `json:"paperSets,omitempty"`
+	ID                    string     `json:"id"`
+	PaperID               string     `json:"paperId"`
+	PaperPublicID         string     `json:"paperPublicId"`
+	PaperTitle            string     `json:"paperTitle"`
+	Code                  string     `json:"code"`
+	Title                 string     `json:"title"`
+	Status                string     `json:"status"`
+	OpensAt               *string    `json:"opensAt"`
+	ClosesAt              *string    `json:"closesAt"`
+	DurationMinutes       *int       `json:"durationMinutes"`
+	OpenedAt              *string    `json:"openedAt"`
+	ClosedAt              *string    `json:"closedAt"`
+	AccessMode            string     `json:"accessMode"`
+	SetMode               string     `json:"setMode"`
+	SetCode               *string    `json:"setCode"`
+	MaxAttempts           int        `json:"maxAttempts"`
+	ShuffleQuestions      bool       `json:"shuffleQuestions"`
+	ShuffleOptions        bool       `json:"shuffleOptions"`
+	NegativeMark          float64    `json:"negativeMark"`
+	UseQuestionDeductions bool       `json:"useQuestionDeductions"`
+	ResultsVisibility     string     `json:"resultsVisibility"`
+	ShowCorrectAnswers    bool       `json:"showCorrectAnswers"`
+	CreatedAt             string     `json:"createdAt"`
+	CreatedBy             string     `json:"createdBy"`
+	CreatedByName         string     `json:"createdByName,omitempty"`
+	Version               int        `json:"version"`
+	Counts                RoomCounts `json:"counts"`
+	ServerTime            string     `json:"serverTime"`
 }
 
 // RoomCounts is the monitor summary (RM-11).
@@ -61,7 +64,8 @@ func roomFromRow(r store.Row) RoomView {
 		DurationMinutes: r.NInt("duration_minutes"), OpenedAt: r.NStr("opened_at"), ClosedAt: r.NStr("closed_at"),
 		AccessMode: r.Str("access_mode"), SetMode: r.Str("set_mode"), SetCode: r.NStr("set_code"), MaxAttempts: r.Int("max_attempts"),
 		ShuffleQuestions: r.Bool("shuffle_questions"), ShuffleOptions: r.Bool("shuffle_options"), NegativeMark: r.Float("negative_mark"),
-		ResultsVisibility: r.Str("results_visibility"), ShowCorrectAnswers: r.Bool("show_correct_answers"), CreatedAt: r.Str("created_at"),
+		UseQuestionDeductions: r.Bool("use_question_deductions"),
+		ResultsVisibility:     r.Str("results_visibility"), ShowCorrectAnswers: r.Bool("show_correct_answers"), CreatedAt: r.Str("created_at"),
 		CreatedBy: r.Str("created_by"), CreatedByName: r.Str("created_by_name"), Version: r.Int("version")}
 }
 
@@ -102,22 +106,36 @@ func (s *Service) transitionStmts(roomID, from, to string, at time.Time) []store
 	return nil
 }
 
-func (s *Service) loadRoom(ctx context.Context, a *Actor, id string) (store.Row, error) {
+func (s *Service) loadRoom(ctx context.Context, a *Actor, id, action string) (store.Row, error) {
 	r, err := s.DB.One(ctx, roomSelect+" WHERE r.id = ? AND r.deleted_at IS NULL", id)
 	if err != nil {
 		return nil, err
 	}
-	if r == nil || (!a.Can(domain.PermRoomsManageAll) && r.Str("created_by") != a.UserID) {
+	if r == nil {
+		return nil, domain.ErrNotFound("Session")
+	}
+	access, visible, err := s.staffAccess(ctx, a, "rooms", id, r.Str("created_by"))
+	if err != nil {
+		return nil, err
+	}
+	if !visible {
 		return nil, domain.ErrNotFound("Session") // 404 for cross-owner access (spec 10)
+	}
+	if (action == "edit" && !access.CanEdit) || (action == "delete" && !access.CanShare) || (action == "grade" && !access.CanGrade) {
+		return nil, domain.ErrForbidden("You do not have permission for this session action")
 	}
 	return s.applyDue(ctx, r)
 }
 
-func (s *Service) roomView(ctx context.Context, r store.Row) (RoomView, error) {
+func (s *Service) roomView(ctx context.Context, a *Actor, r store.Row) (RoomView, error) {
 	v := roomFromRow(r)
 	v.ServerTime = s.nowS()
 	c, err := s.roomCounts(ctx, v.ID)
+	if err != nil {
+		return v, err
+	}
 	v.Counts = c
+	v.StaffAccess, _, err = s.staffAccess(ctx, a, "rooms", v.ID, r.Str("created_by"))
 	return v, err
 }
 
@@ -146,22 +164,23 @@ func (s *Service) roomCounts(ctx context.Context, roomID string) (RoomCounts, er
 
 // RoomInput creates or edits a session. For times, nil = unchanged (edit) and "" = clear.
 type RoomInput struct {
-	PaperID            string   `json:"paperId"`
-	Title              string   `json:"title"`
-	OpensAt            *string  `json:"opensAt"`
-	ClosesAt           *string  `json:"closesAt"`
-	DurationMinutes    *int     `json:"durationMinutes"`
-	ClearDuration      bool     `json:"clearDuration"`
-	AccessMode         string   `json:"accessMode"`
-	SetMode            string   `json:"setMode"`
-	SetCode            string   `json:"setCode"`
-	MaxAttempts        int      `json:"maxAttempts"`
-	ShuffleQuestions   *bool    `json:"shuffleQuestions"`
-	ShuffleOptions     *bool    `json:"shuffleOptions"`
-	NegativeMark       *float64 `json:"negativeMark"`
-	ResultsVisibility  string   `json:"resultsVisibility"`
-	ShowCorrectAnswers *bool    `json:"showCorrectAnswers"`
-	Version            int      `json:"version"`
+	PaperID               string   `json:"paperId"`
+	Title                 string   `json:"title"`
+	OpensAt               *string  `json:"opensAt"`
+	ClosesAt              *string  `json:"closesAt"`
+	DurationMinutes       *int     `json:"durationMinutes"`
+	ClearDuration         bool     `json:"clearDuration"`
+	AccessMode            string   `json:"accessMode"`
+	SetMode               string   `json:"setMode"`
+	SetCode               string   `json:"setCode"`
+	MaxAttempts           int      `json:"maxAttempts"`
+	ShuffleQuestions      *bool    `json:"shuffleQuestions"`
+	ShuffleOptions        *bool    `json:"shuffleOptions"`
+	NegativeMark          *float64 `json:"negativeMark"`
+	UseQuestionDeductions *bool    `json:"useQuestionDeductions"`
+	ResultsVisibility     string   `json:"resultsVisibility"`
+	ShowCorrectAnswers    *bool    `json:"showCorrectAnswers"`
+	Version               int      `json:"version"`
 }
 
 func parseOptTime(field string, p *string) (*time.Time, error) {
@@ -177,7 +196,7 @@ func parseOptTime(field string, p *string) (*time.Time, error) {
 
 // CreateRoom creates a session from a paper; the paper is finalised so the session never changes (RM-01).
 func (s *Service) CreateRoom(ctx context.Context, a *Actor, in RoomInput) (RoomView, error) {
-	p, err := s.loadPaper(ctx, a, in.PaperID)
+	p, err := s.loadPaperForEdit(ctx, a, in.PaperID)
 	if err != nil {
 		return RoomView{}, err
 	}
@@ -218,8 +237,8 @@ func (s *Service) CreateRoom(ctx context.Context, a *Actor, in RoomInput) (RoomV
 	}
 	neg := 0.0
 	if in.NegativeMark != nil {
-		if *in.NegativeMark < 0 || *in.NegativeMark > 100 {
-			return RoomView{}, domain.ErrInvalid("negativeMark", "Negative mark must be 0 or more")
+		if !validDeduction(*in.NegativeMark) {
+			return RoomView{}, domain.ErrInvalid("negativeMark", "Deduction must be between 0 and 100")
 		}
 		neg = domain.Round2(*in.NegativeMark)
 	}
@@ -246,10 +265,10 @@ func (s *Service) CreateRoom(ctx context.Context, a *Actor, in RoomInput) (RoomV
 		code := domain.NewRoomCode()
 		all := append(append([]store.Stmt{}, stmts...),
 			store.S(`INSERT INTO rooms(id, paper_id, code, title, status, opens_at, closes_at, duration_minutes, access_mode, set_mode, set_code,
-				max_attempts, shuffle_questions, shuffle_options, negative_mark, results_visibility, show_correct_answers, created_at, created_by, updated_at, updated_by)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, p.ID, code, title, status, tsp(opens), tsp(closes),
+				max_attempts, shuffle_questions, shuffle_options, negative_mark, results_visibility, show_correct_answers, created_at, created_by, updated_at, updated_by, use_question_deductions)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, p.ID, code, title, status, tsp(opens), tsp(closes),
 				in.DurationMinutes, access, setMode, setCode, maxAttempts, boolOr(in.ShuffleQuestions, true), boolOr(in.ShuffleOptions, true), neg, vis,
-				boolOr(in.ShowCorrectAnswers, false), now, a.UserID, now, a.UserID),
+				boolOr(in.ShowCorrectAnswers, false), now, a.UserID, now, a.UserID, boolOr(in.UseQuestionDeductions, in.NegativeMark == nil)),
 			s.audit(a, "rooms.create", "room", id, nil, map[string]string{"paper": p.PublicID, "code": code}))
 		err := s.DB.Batch(ctx, all...)
 		if err == nil {
@@ -263,11 +282,11 @@ func (s *Service) CreateRoom(ctx context.Context, a *Actor, in RoomInput) (RoomV
 	if !created {
 		return RoomView{}, domain.ErrConflict("Could not allocate a session code, please try again")
 	}
-	r, err := s.loadRoom(ctx, a, id)
+	r, err := s.loadRoom(ctx, a, id, "view")
 	if err != nil {
 		return RoomView{}, err
 	}
-	return s.roomView(ctx, r)
+	return s.roomView(ctx, a, r)
 }
 
 func boolOr(p *bool, d bool) bool {
@@ -289,11 +308,22 @@ func validateRoomTimes(opens, closes *time.Time, now time.Time, creating bool) e
 
 // GetRoom returns a session with counts.
 func (s *Service) GetRoom(ctx context.Context, a *Actor, id string) (RoomView, error) {
-	r, err := s.loadRoom(ctx, a, id)
+	r, err := s.loadRoom(ctx, a, id, "view")
 	if err != nil {
 		return RoomView{}, err
 	}
-	return s.roomView(ctx, r)
+	v, err := s.roomView(ctx, a, r)
+	if err != nil || !v.CanEdit {
+		return v, err
+	}
+	sets, err := s.DB.Query(ctx, "SELECT set_code FROM paper_sets WHERE paper_id = ? ORDER BY set_code", v.PaperID)
+	if err != nil {
+		return RoomView{}, err
+	}
+	for _, row := range sets {
+		v.PaperSets = append(v.PaperSets, row.Str("set_code"))
+	}
+	return v, nil
 }
 
 // ListRooms lists sessions (own for setters).
@@ -301,7 +331,8 @@ func (s *Service) ListRooms(ctx context.Context, a *Actor, status, paperID, curs
 	where := []string{"r.deleted_at IS NULL"}
 	var args []any
 	if !a.Can(domain.PermRoomsManageAll) {
-		where, args = append(where, "r.created_by = ?"), append(args, a.UserID)
+		shared, shareArgs := sharedWhere("rooms", "r.id", a)
+		where, args = append(where, "(r.created_by = ? OR "+shared+")"), append(append(args, a.UserID), shareArgs...)
 	}
 	if status != "" {
 		where, args = append(where, "r.status = ?"), append(args, status)
@@ -324,7 +355,7 @@ func (s *Service) ListRooms(ctx context.Context, a *Actor, status, paperID, curs
 		if r, err = s.applyDue(ctx, r); err != nil {
 			return p, err
 		}
-		v, err := s.roomView(ctx, r)
+		v, err := s.roomView(ctx, a, r)
 		if err != nil {
 			return p, err
 		}
@@ -336,7 +367,7 @@ func (s *Service) ListRooms(ctx context.Context, a *Actor, status, paperID, curs
 // UpdateRoom edits settings. While open, only the closing time, title and result settings change;
 // changing the closing time recalculates the deadlines of attempts in progress (RM-03).
 func (s *Service) UpdateRoom(ctx context.Context, a *Actor, id string, in RoomInput) (RoomView, error) {
-	r, err := s.loadRoom(ctx, a, id)
+	r, err := s.loadRoom(ctx, a, id, "edit")
 	if err != nil {
 		return RoomView{}, err
 	}
@@ -413,15 +444,20 @@ func (s *Service) UpdateRoom(ctx context.Context, a *Actor, id string, in RoomIn
 		}
 		v.ShuffleQuestions = boolOr(in.ShuffleQuestions, v.ShuffleQuestions)
 		v.ShuffleOptions = boolOr(in.ShuffleOptions, v.ShuffleOptions)
-		if in.NegativeMark != nil && *in.NegativeMark >= 0 {
+		if in.NegativeMark != nil {
+			if !validDeduction(*in.NegativeMark) {
+				return RoomView{}, domain.ErrInvalid("negativeMark", "Deduction must be between 0 and 100")
+			}
 			v.NegativeMark = domain.Round2(*in.NegativeMark)
+			v.UseQuestionDeductions = false
 		}
+		v.UseQuestionDeductions = boolOr(in.UseQuestionDeductions, v.UseQuestionDeductions)
 	}
 	now := s.nowS()
 	stmts := []store.Stmt{store.S(`UPDATE rooms SET title = ?, status = ?, opens_at = ?, closes_at = ?, duration_minutes = ?, access_mode = ?, set_mode = ?,
 		set_code = ?, max_attempts = ?, shuffle_questions = ?, shuffle_options = ?, negative_mark = ?, results_visibility = ?, show_correct_answers = ?,
-		updated_at = ?, updated_by = ?, version = version + 1 WHERE id = ?`, v.Title, status, tsp(opens), tsp(closes), duration, v.AccessMode, v.SetMode,
-		v.SetCode, v.MaxAttempts, v.ShuffleQuestions, v.ShuffleOptions, v.NegativeMark, v.ResultsVisibility, v.ShowCorrectAnswers, now, a.UserID, id)}
+		use_question_deductions = ?, updated_at = ?, updated_by = ?, version = version + 1 WHERE id = ?`, v.Title, status, tsp(opens), tsp(closes), duration, v.AccessMode, v.SetMode,
+		v.SetCode, v.MaxAttempts, v.ShuffleQuestions, v.ShuffleOptions, v.NegativeMark, v.ResultsVisibility, v.ShowCorrectAnswers, v.UseQuestionDeductions, now, a.UserID, id)}
 	if r.Str("status") == domain.RoomOpen {
 		atts, err := s.DB.Query(ctx, "SELECT id, started_at FROM attempts WHERE room_id = ? AND status = 'in_progress'", id)
 		if err != nil {
@@ -444,13 +480,13 @@ func (s *Service) UpdateRoom(ctx context.Context, a *Actor, id string, in RoomIn
 
 // OpenRoom opens a session now (RM-03).
 func (s *Service) OpenRoom(ctx context.Context, a *Actor, id string) (RoomView, error) {
-	r, err := s.loadRoom(ctx, a, id)
+	r, err := s.loadRoom(ctx, a, id, "edit")
 	if err != nil {
 		return RoomView{}, err
 	}
 	st := r.Str("status")
 	if st == domain.RoomOpen {
-		return s.roomView(ctx, r)
+		return s.roomView(ctx, a, r)
 	}
 	if st != domain.RoomDraft && st != domain.RoomScheduled {
 		return RoomView{}, domain.ErrConflict("A closed session cannot be opened again")
@@ -468,13 +504,13 @@ func (s *Service) OpenRoom(ctx context.Context, a *Actor, id string) (RoomView, 
 
 // CloseRoom closes now and auto-submits attempts in progress with their saved answers (RM-04).
 func (s *Service) CloseRoom(ctx context.Context, a *Actor, id string) (RoomView, error) {
-	r, err := s.loadRoom(ctx, a, id)
+	r, err := s.loadRoom(ctx, a, id, "edit")
 	if err != nil {
 		return RoomView{}, err
 	}
 	st := r.Str("status")
 	if st == domain.RoomClosed || st == domain.RoomArchived {
-		return s.roomView(ctx, r)
+		return s.roomView(ctx, a, r)
 	}
 	now := s.nowS()
 	if err := s.DB.Batch(ctx,
@@ -491,7 +527,7 @@ func (s *Service) CloseRoom(ctx context.Context, a *Actor, id string) (RoomView,
 
 // ArchiveRoom archives a closed session.
 func (s *Service) ArchiveRoom(ctx context.Context, a *Actor, id string) (RoomView, error) {
-	r, err := s.loadRoom(ctx, a, id)
+	r, err := s.loadRoom(ctx, a, id, "edit")
 	if err != nil {
 		return RoomView{}, err
 	}
@@ -507,7 +543,7 @@ func (s *Service) ArchiveRoom(ctx context.Context, a *Actor, id string) (RoomVie
 
 // DeleteRoom soft-deletes a session that is not open.
 func (s *Service) DeleteRoom(ctx context.Context, a *Actor, id string) error {
-	r, err := s.loadRoom(ctx, a, id)
+	r, err := s.loadRoom(ctx, a, id, "delete")
 	if err != nil {
 		return err
 	}
@@ -543,7 +579,17 @@ type attemptLayout struct {
 }
 
 // scoreAttempt computes MCQ and descriptive scores; graded is true when nothing is pending.
-func scoreAttempt(r store.Row, items map[string]PaperItem, negative float64) (mcq, desc float64, graded bool) {
+func effectiveDeduction(it PaperItem, room store.Row) float64 {
+	if it.Section != "mcq" {
+		return 0
+	}
+	if room.Bool("use_question_deductions") {
+		return it.NegativeMark
+	}
+	return room.Float("negative_mark")
+}
+
+func scoreAttempt(r store.Row, items map[string]PaperItem, room store.Row) (mcq, desc float64, graded bool) {
 	var answers map[string]answerVal
 	var grades map[string]gradeVal
 	var layout attemptLayout
@@ -557,7 +603,7 @@ func scoreAttempt(r store.Row, items map[string]PaperItem, negative float64) (mc
 			continue
 		}
 		if it.Section == "mcq" {
-			mcq += domain.GradeMCQ(it.Options, answers[li.ID].Sel, it.Marks, scoringOf(it), negative)
+			mcq += domain.GradeMCQ(it.Options, answers[li.ID].Sel, it.Marks, scoringOf(it), effectiveDeduction(it, room))
 			continue
 		}
 		g, ok := grades[li.ID]
@@ -598,7 +644,7 @@ func (s *Service) roomItems(ctx context.Context, paperID string) (map[string]Pap
 
 // gradePending grades submitted attempts that have no score yet, in small groups (spec 7.5).
 func (s *Service) gradePending(ctx context.Context, roomID string, limit int) (int, error) {
-	room, err := s.DB.One(ctx, "SELECT paper_id, negative_mark FROM rooms WHERE id = ?", roomID)
+	room, err := s.DB.One(ctx, "SELECT paper_id, negative_mark, use_question_deductions FROM rooms WHERE id = ?", roomID)
 	if err != nil || room == nil {
 		return 0, err
 	}
@@ -612,13 +658,13 @@ func (s *Service) gradePending(ctx context.Context, roomID string, limit int) (i
 	}
 	var stmts []store.Stmt
 	for _, r := range rows {
-		stmts = append(stmts, s.scoreStmt(r, items, room.Float("negative_mark")))
+		stmts = append(stmts, s.scoreStmt(r, items, room))
 	}
 	return len(rows), s.DB.Batch(ctx, stmts...)
 }
 
-func (s *Service) scoreStmt(r store.Row, items map[string]PaperItem, negative float64) store.Stmt {
-	mcq, desc, graded := scoreAttempt(r, items, negative)
+func (s *Service) scoreStmt(r store.Row, items map[string]PaperItem, room store.Row) store.Stmt {
+	mcq, desc, graded := scoreAttempt(r, items, room)
 	status := r.Str("status")
 	if graded && status != domain.AttemptInProgress {
 		status = domain.AttemptGraded
@@ -649,15 +695,15 @@ type ResultRow struct {
 
 // QuestionStat is per-question accuracy.
 type QuestionStat struct {
-	ItemID     string  `json:"itemId"`
-	Number     int     `json:"number"`
-	Section    string  `json:"section"`
-	Stem       string  `json:"stem"`
-	Marks      float64 `json:"marks"`
-	Answered   int     `json:"answered"`
-	Correct    int     `json:"correct"`
-	Accuracy   float64 `json:"accuracy"`
-	AvgMarks   float64 `json:"averageMarks"`
+	ItemID   string  `json:"itemId"`
+	Number   int     `json:"number"`
+	Section  string  `json:"section"`
+	Stem     string  `json:"stem"`
+	Marks    float64 `json:"marks"`
+	Answered int     `json:"answered"`
+	Correct  int     `json:"correct"`
+	Accuracy float64 `json:"accuracy"`
+	AvgMarks float64 `json:"averageMarks"`
 }
 
 // RoomResults is the results page data; Excel is built in the browser.
@@ -669,7 +715,7 @@ type RoomResults struct {
 
 // GetRoomResults returns scores, statuses, times and per-question accuracy.
 func (s *Service) GetRoomResults(ctx context.Context, a *Actor, id string) (RoomResults, error) {
-	r, err := s.loadRoom(ctx, a, id)
+	r, err := s.loadRoom(ctx, a, id, "view")
 	if err != nil {
 		return RoomResults{}, err
 	}
@@ -682,7 +728,7 @@ func (s *Service) GetRoomResults(ctx context.Context, a *Actor, id string) (Room
 			break
 		}
 	}
-	room, err := s.roomView(ctx, r)
+	room, err := s.roomView(ctx, a, r)
 	if err != nil {
 		return RoomResults{}, err
 	}
@@ -776,11 +822,11 @@ type GradingAttempt struct {
 
 // GetGradingQueue lists submitted attempts with descriptive answers beside the model answers.
 func (s *Service) GetGradingQueue(ctx context.Context, a *Actor, id string) (GradingQueue, error) {
-	r, err := s.loadRoom(ctx, a, id)
+	r, err := s.loadRoom(ctx, a, id, "grade")
 	if err != nil {
 		return GradingQueue{}, err
 	}
-	room, err := s.roomView(ctx, r)
+	room, err := s.roomView(ctx, a, r)
 	if err != nil {
 		return GradingQueue{}, err
 	}
@@ -844,7 +890,7 @@ func (s *Service) SaveGrades(ctx context.Context, a *Actor, attemptID string, in
 	if at == nil {
 		return nil, domain.ErrNotFound("Attempt")
 	}
-	room, err := s.loadRoom(ctx, a, at.Str("room_id"))
+	room, err := s.loadRoom(ctx, a, at.Str("room_id"), "grade")
 	if err != nil {
 		return nil, err
 	}
@@ -875,10 +921,10 @@ func (s *Service) SaveGrades(ctx context.Context, a *Actor, attemptID string, in
 	at["grading_json"] = store.MustJSON(grades)
 	if err := s.DB.Batch(ctx,
 		store.S("UPDATE attempts SET grading_json = ?, updated_at = ? WHERE id = ?", store.MustJSON(grades), now, attemptID),
-		s.scoreStmt(at, items, room.Float("negative_mark")),
+		s.scoreStmt(at, items, room),
 		s.audit(a, "rooms.grade", "attempt", attemptID, before, in)); err != nil {
 		return nil, err
 	}
-	mcq, desc, graded := scoreAttempt(at, items, room.Float("negative_mark"))
+	mcq, desc, graded := scoreAttempt(at, items, room)
 	return map[string]any{"mcqScore": mcq, "descriptiveScore": desc, "totalScore": domain.Round2(mcq + desc), "graded": graded}, nil
 }

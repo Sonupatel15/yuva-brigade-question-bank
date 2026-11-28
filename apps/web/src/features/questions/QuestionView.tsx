@@ -115,10 +115,11 @@ export function QuestionView({ id }: { id: string }): JSX.Element {
             </dd>
             <dt>Marks</dt>
             <dd>{fmtMarks(d.marks)}</dd>
-            <dt>Subject</dt>
-            <dd>{d.subjectName ?? <Badge tone="gray">Untagged (Others)</Badge>}</dd>
-            <dt>Topic</dt>
-            <dd>{d.topicName ?? "-"}</dd>
+            {d.type !== "descriptive" ? <><dt>Deduction per wrong answer</dt><dd>{fmtMarks(d.negativeMark)}</dd></> : null}
+            <dt>Subjects</dt>
+            <dd>{d.subjects.join("; ") || "-"}</dd>
+            <dt>Topics</dt>
+            <dd>{d.topics.map((topic) => topic.replace(/^>\s*/, "")).join("; ") || "-"}</dd>
             <dt>Tags</dt>
             <dd>{d.tags.length ? d.tags.map((t) => t.name).join(", ") : "-"}</dd>
             <dt>Status</dt>
@@ -131,8 +132,6 @@ export function QuestionView({ id }: { id: string }): JSX.Element {
             ) : null}
             <dt>Used in</dt>
             <dd>{d.usedInPapers ?? 0} paper(s), counted {d.usageCount} time(s)</dd>
-            <dt>Source</dt>
-            <dd>{d.source || "-"}</dd>
             <dt>Created</dt>
             <dd>
               {fmtDateTime(d.createdAt)} {d.createdByName ? `by ${d.createdByName}` : ""}

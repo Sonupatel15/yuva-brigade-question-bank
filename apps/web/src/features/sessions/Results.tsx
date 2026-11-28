@@ -1,6 +1,6 @@
-import { Button, Empty, ErrorState, Loading, PageHead, StatusBadge } from "../../components/ui";
+import { Button, Empty, ErrorState, Loading, PageHead, Pagination, StatusBadge } from "../../components/ui";
 import { downloadBlob, fmtDateTime, fmtDuration, fmtMarks, safeFileName } from "../../lib/format";
-import { useApi } from "../../lib/hooks";
+import { useApi, useListPage } from "../../lib/hooks";
 import { Link } from "../../lib/router";
 import type { Room } from "../../lib/types";
 import { writeXlsx } from "../../lib/xlsx";
@@ -15,6 +15,8 @@ interface Stat { itemId: string; number: number; section: string; stem: string; 
 /** Results with per-question accuracy; Excel is built in the browser (RM-10). */
 export function Results({ id }: { id: string }): JSX.Element {
   const r = useApi<{ room: Room; rows: ResultRow[]; questions: Stat[] }>(`/rooms/${id}/results`);
+  const participants = useListPage(r.data?.rows ?? [], 25);
+  const accuracy = useListPage(r.data?.questions ?? [], 20);
   if (r.loading && !r.data) return <Loading />;
   if (r.error || !r.data) return <ErrorState error={r.error} onRetry={r.reload} />;
   const { room, rows, questions } = r.data;
@@ -40,12 +42,13 @@ export function Results({ id }: { id: string }): JSX.Element {
         <div className="stat"><div className="n">{fmtMarks(Math.round(avg * 100) / 100)}</div><div className="l">Average score</div></div>
         <div className="stat"><div className="n">{room.counts.submitted - room.counts.graded}</div><div className="l">Awaiting grading</div></div>
       </div>
+      <Pagination {...participants.controls} label="Participants pagination" />
       {rows.length === 0 ? <div className="card"><Empty title="No participants yet" /></div> : (
         <div className="table-wrap" style={{ marginBottom: 16 }}>
           <table className="rtable">
             <thead><tr><th>Name</th><th>Status</th><th>Score</th><th>Time taken</th><th>Submitted</th><th>Set</th><th>Tab switches</th></tr></thead>
             <tbody>
-              {rows.map((x) => (
+              {participants.items.map((x) => (
                 <tr key={x.attemptId}>
                   <td data-label="Name">{x.name}{x.guest ? <span className="muted small"> (guest)</span> : null}<div className="small muted">{x.rollNumber || x.email}</div></td>
                   <td data-label="Status"><StatusBadge status={x.status} /></td>
@@ -62,11 +65,12 @@ export function Results({ id }: { id: string }): JSX.Element {
       )}
       <section className="card">
         <h2>Per-question accuracy</h2>
+        <Pagination {...accuracy.controls} label="Question accuracy pagination" />
         <div className="table-wrap">
           <table className="rtable">
             <thead><tr><th>No</th><th>Question</th><th>Answered</th><th>Result</th></tr></thead>
             <tbody>
-              {questions.map((q) => (
+              {accuracy.items.map((q) => (
                 <tr key={q.itemId}>
                   <td data-label="No">{q.number}</td>
                   <td data-label="Question" className="stem">{q.stem}</td>

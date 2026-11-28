@@ -1,5 +1,5 @@
 // Package excel validates question rows in the two-sheet import format (spec 3.4).
-// The same rules are used by the importer, the test tables and the question editor.
+// The same rules are used by the importer and the question editor.
 package excel
 
 import (
@@ -34,10 +34,12 @@ type MCQRow struct {
 	Row           int      `json:"row"`
 	SlNo          string   `json:"slNo"`
 	Question      string   `json:"question"`
+	Language      string   `json:"language"`
 	Options       []string `json:"options"`
 	CorrectAnswer string   `json:"correctAnswer"`
 	Difficulty    string   `json:"difficulty"`
 	Marks         string   `json:"marks"`
+	NegativeMark  string   `json:"negativeMark"`
 	Notes         string   `json:"notes"`
 	Subject       string   `json:"subject"`
 	Topic         string   `json:"topic"`
@@ -51,6 +53,7 @@ type DescRow struct {
 	Row        int    `json:"row"`
 	SlNo       string `json:"slNo"`
 	Question   string `json:"question"`
+	Language   string `json:"language"`
 	Answer     string `json:"answer"`
 	Difficulty string `json:"difficulty"`
 	Marks      string `json:"marks"`
@@ -81,19 +84,21 @@ func (e RowError) Text() string {
 
 // Question is a validated question ready to store.
 type Question struct {
-	Type        string          `json:"type"`
-	Stem        string          `json:"stem"`
-	Options     []domain.Option `json:"options,omitempty"`
-	ModelAnswer string          `json:"modelAnswer,omitempty"`
-	Explanation string          `json:"explanation,omitempty"`
-	Notes       string          `json:"notes,omitempty"`
-	Marks       float64         `json:"marks"`
-	Difficulty  int             `json:"difficulty"`
-	Subject     string          `json:"subject,omitempty"`
-	Topic       string          `json:"topic,omitempty"`
-	Tags        []string        `json:"tags,omitempty"`
-	Source      string          `json:"source,omitempty"`
-	Hash        string          `json:"hash"`
+	Type         string          `json:"type"`
+	Stem         string          `json:"stem"`
+	Language     string          `json:"language"`
+	Options      []domain.Option `json:"options,omitempty"`
+	ModelAnswer  string          `json:"modelAnswer,omitempty"`
+	Explanation  string          `json:"explanation,omitempty"`
+	Notes        string          `json:"notes,omitempty"`
+	Marks        float64         `json:"marks"`
+	NegativeMark float64         `json:"negativeMark"`
+	Difficulty   int             `json:"difficulty"`
+	Subject      string          `json:"subject,omitempty"`
+	Topic        string          `json:"topic,omitempty"`
+	Tags         []string        `json:"tags,omitempty"`
+	Source       string          `json:"source,omitempty"`
+	Hash         string          `json:"hash"`
 }
 
 // CorrectSet returns the correct option positions as a comparable string ("1,3").
@@ -130,14 +135,40 @@ func (c *collector) add(col, format string, args ...any) {
 	c.errs = append(c.errs, RowError{Sheet: c.sheet, Row: c.row, SlNo: c.slNo, Column: col, Message: fmt.Sprintf(format, args...)})
 }
 
+var languageCodes = map[string]string{
+	"und": "und", "unspecified": "und", "en": "en", "english": "en",
+	"kn": "kn", "kannada": "kn", "hi": "hi", "hindi": "hi",
+	"ta": "ta", "tamil": "ta", "te": "te", "telugu": "te",
+	"ml": "ml", "malayalam": "ml", "mr": "mr", "marathi": "mr",
+	"bn": "bn", "bengali": "bn", "ur": "ur", "urdu": "ur",
+}
+
+func parseLanguage(c *collector, input string) string {
+	value := strings.ToLower(strings.TrimSpace(input))
+	if value == "" {
+		return "und"
+	}
+	if code, ok := languageCodes[value]; ok {
+		return code
+	}
+	c.add("Language", "use English, Kannada, Hindi, Tamil, Telugu, Malayalam, Marathi, Bengali, Urdu, or leave blank")
+	return ""
+}
+
 // ValidateMCQ validates one MCQ row.
 func ValidateMCQ(r MCQRow) (Question, []RowError) {
 	c := &collector{sheet: SheetMCQ, row: r.Row, slNo: clean(r.SlNo)}
-	q := Question{Stem: clean(r.Question)}
+	q := Question{Stem: clean(r.Question), Language: parseLanguage(c, r.Language)}
 	checkStem(c, q.Stem)
 
 	// Options: fill left to right without gaps; at least two; distinct.
 	var texts []string
+	for i := MaxOptions; i < len(r.Options); i++ {
+		if clean(r.Options[i]) != "" {
+			c.add("Options", "at most %d options are supported", MaxOptions)
+			break
+		}
+	}
 	gap := false
 	for i := 0; i < MaxOptions; i++ {
 		v := ""
@@ -177,8 +208,17 @@ func ValidateMCQ(r MCQRow) (Question, []RowError) {
 	q.Type = domain.MCQTypeFor(q.Options)
 	q.Difficulty = parseDifficulty(c, r.Difficulty)
 	q.Marks = parseMarks(c, r.Marks, 1)
+	if raw := clean(r.NegativeMark); raw != "" {
+		f, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(f) || f < 0 || f > 100 || math.Abs(f*100-math.Round(f*100)) > 1e-9 {
+			c.add("Negative Marks", "must be between 0 and 100 with at most two decimal places")
+		} else {
+			q.NegativeMark = f
+		}
+	}
 	q.Notes, q.Explanation, q.Source = clean(r.Notes), clean(r.Explanation), clean(r.Source)
 	q.Subject, q.Topic, q.Tags = clean(r.Subject), clean(r.Topic), SplitTags(r.Tags)
+	checkClassifications(c, q.Subject, q.Topic)
 	if len(c.errs) > 0 {
 		return Question{}, c.errs
 	}
@@ -189,7 +229,7 @@ func ValidateMCQ(r MCQRow) (Question, []RowError) {
 // ValidateDescriptive validates one descriptive row.
 func ValidateDescriptive(r DescRow) (Question, []RowError) {
 	c := &collector{sheet: SheetDescriptive, row: r.Row, slNo: clean(r.SlNo)}
-	q := Question{Type: domain.TypeDescriptive, Stem: clean(r.Question), ModelAnswer: strings.TrimSpace(r.Answer)}
+	q := Question{Type: domain.TypeDescriptive, Stem: clean(r.Question), ModelAnswer: strings.TrimSpace(r.Answer), Language: parseLanguage(c, r.Language)}
 	checkStem(c, q.Stem)
 	if q.ModelAnswer == "" {
 		c.add("Answers", "a model answer or marking points are required")
@@ -200,11 +240,51 @@ func ValidateDescriptive(r DescRow) (Question, []RowError) {
 	q.Marks = parseMarks(c, r.Marks, 5)
 	q.Notes, q.Source = clean(r.Notes), clean(r.Source)
 	q.Subject, q.Topic, q.Tags = clean(r.Subject), clean(r.Topic), SplitTags(r.Tags)
+	checkClassifications(c, q.Subject, q.Topic)
 	if len(c.errs) > 0 {
 		return Question{}, c.errs
 	}
 	q.Hash = dedup.HashDescriptive(q.Stem)
 	return q, nil
+}
+
+func checkClassifications(c *collector, subjects, topics string) {
+	names := SplitClassifications(subjects)
+	for _, name := range names {
+		if strings.ContainsRune(name, '>') || utf8.RuneCountInString(name) > 80 {
+			c.add("Subject", "use names of up to 80 characters without '>'")
+			break
+		}
+	}
+	for _, entry := range SplitClassifications(topics) {
+		parent, topic, qualified := strings.Cut(entry, ">")
+		if !qualified {
+			topic = parent
+			parent = ""
+		}
+		topic = strings.TrimSpace(topic)
+		if topic == "" || strings.ContainsRune(topic, '>') || utf8.RuneCountInString(topic) > 80 {
+			c.add("Topic", "use a topic name of up to 80 characters, optionally as Subject > Topic")
+			break
+		}
+		if utf8.RuneCountInString(strings.TrimSpace(parent)) > 80 {
+			c.add("Topic", "the subject prefix cannot exceed 80 characters")
+		}
+	}
+}
+
+func SplitClassifications(raw string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, v := range strings.Split(raw, ";") {
+		v = strings.TrimSpace(v)
+		key := strings.ToLower(v)
+		if v != "" && !seen[key] {
+			seen[key] = true
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func checkStem(c *collector, stem string) {
@@ -218,7 +298,7 @@ func checkStem(c *collector, stem string) {
 
 var optionWord = regexp.MustCompile(`(?i)^\s*(?:option|opt\.?)\s*(\d+)\s*$`)
 
-// ParseCorrectAnswer accepts "2", "1,3", "Option 2", "Option 1; Option 3" or exact option text.
+// ParseCorrectAnswer accepts positions, letter labels, or exact option text.
 // It returns the set of correct 0-based positions or an error message.
 func ParseCorrectAnswer(raw string, options []string) (map[int]bool, string) {
 	v := clean(raw)
@@ -252,10 +332,14 @@ func ParseCorrectAnswer(raw string, options []string) (map[int]bool, string) {
 					out[i], matched = true, true
 				}
 			}
-			if !matched {
-				return nil, fmt.Sprintf("%q does not match an option number or option text", p)
+			if matched {
+				continue
 			}
-			continue
+			label := strings.ToUpper(p)
+			if len(label) != 1 || label[0] < 'A' || label[0] > 'F' {
+				return nil, fmt.Sprintf("%q does not match an option number, letter or text", p)
+			}
+			f = float64(label[0]-'A') + 1
 		}
 		n := int(f)
 		if n < 1 || n > len(options) {

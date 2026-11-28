@@ -16,21 +16,22 @@ import (
 
 // JoinInfo is the public session information (never questions, spec 20.2).
 type JoinInfo struct {
-	Code              string  `json:"code"`
-	Title             string  `json:"title"`
-	Status            string  `json:"status"`
-	OpensAt           *string `json:"opensAt"`
-	ClosesAt          *string `json:"closesAt"`
-	DurationMinutes   *int    `json:"durationMinutes"`
-	AccessMode        string  `json:"accessMode"`
-	QuestionCount     int     `json:"questionCount"`
-	TotalMarks        float64 `json:"totalMarks"`
-	NegativeMark      float64 `json:"negativeMark"`
-	ServerTime        string  `json:"serverTime"`
-	ExistingAttemptID string  `json:"existingAttemptId,omitempty"`
-	AttemptsUsed      int     `json:"attemptsUsed"`
-	MaxAttempts       int     `json:"maxAttempts"`
-	TurnstileSiteKey  string  `json:"turnstileSiteKey,omitempty"`
+	Code                  string  `json:"code"`
+	Title                 string  `json:"title"`
+	Status                string  `json:"status"`
+	OpensAt               *string `json:"opensAt"`
+	ClosesAt              *string `json:"closesAt"`
+	DurationMinutes       *int    `json:"durationMinutes"`
+	AccessMode            string  `json:"accessMode"`
+	QuestionCount         int     `json:"questionCount"`
+	TotalMarks            float64 `json:"totalMarks"`
+	NegativeMark          float64 `json:"negativeMark"`
+	HasQuestionDeductions bool    `json:"hasQuestionDeductions"`
+	ServerTime            string  `json:"serverTime"`
+	ExistingAttemptID     string  `json:"existingAttemptId,omitempty"`
+	AttemptsUsed          int     `json:"attemptsUsed"`
+	MaxAttempts           int     `json:"maxAttempts"`
+	TurnstileSiteKey      string  `json:"turnstileSiteKey,omitempty"`
 }
 
 func (s *Service) roomByCode(ctx context.Context, code string) (store.Row, error) {
@@ -56,6 +57,14 @@ func (s *Service) GetJoinInfo(ctx context.Context, a *Actor, code string) (JoinI
 		DurationMinutes: r.NInt("duration_minutes"), AccessMode: r.Str("access_mode"), QuestionCount: r.Int("mcq_count") + r.Int("descriptive_count"),
 		TotalMarks: r.Float("total_marks"), NegativeMark: r.Float("negative_mark"), ServerTime: s.nowS(), MaxAttempts: r.Int("max_attempts"),
 		TurnstileSiteKey: s.Cfg.TurnstileSiteKey}
+	if r.Bool("use_question_deductions") {
+		info.NegativeMark = 0
+		deduction, err := s.DB.One(ctx, "SELECT 1 AS found FROM paper_items WHERE paper_id = ? AND section = 'mcq' AND deleted_at IS NULL AND negative_mark > 0 LIMIT 1", r.Str("paper_id"))
+		if err != nil {
+			return JoinInfo{}, err
+		}
+		info.HasQuestionDeductions = deduction != nil
+	}
 	if a.IsUser() {
 		rows, err := s.DB.Query(ctx, "SELECT id, status FROM attempts WHERE room_id = ? AND user_id = ? AND deleted_at IS NULL", r.Str("id"), a.UserID)
 		if err != nil {
@@ -224,13 +233,14 @@ func (s *Service) guestResult(attemptID, roomID string, deadline *time.Time, res
 
 // StudentQuestion is a question without answers (separate type, so answers cannot leak, spec 10).
 type StudentQuestion struct {
-	ItemID  string          `json:"itemId"`
-	Number  int             `json:"number"`
-	Section string          `json:"section"`
-	Multi   bool            `json:"multi"`
-	Stem    string          `json:"stem"`
-	Marks   float64         `json:"marks"`
-	Options []StudentOption `json:"options,omitempty"`
+	ItemID       string          `json:"itemId"`
+	Number       int             `json:"number"`
+	Section      string          `json:"section"`
+	Multi        bool            `json:"multi"`
+	Stem         string          `json:"stem"`
+	Marks        float64         `json:"marks"`
+	NegativeMark float64         `json:"negativeMark"`
+	Options      []StudentOption `json:"options,omitempty"`
 }
 
 // StudentOption carries the original option position as value.
@@ -249,6 +259,7 @@ type AttemptView struct {
 	ServerTime        string                     `json:"serverTime"`
 	StartedAt         string                     `json:"startedAt"`
 	DeadlineAt        *string                    `json:"deadlineAt"`
+	DurationMinutes   *int                       `json:"durationMinutes"`
 	SubmittedAt       *string                    `json:"submittedAt"`
 	NegativeMark      float64                    `json:"negativeMark"`
 	MaxScore          float64                    `json:"maxScore"`
@@ -319,9 +330,12 @@ func (s *Service) GetAttempt(ctx context.Context, a *Actor, id string) (AttemptV
 		return AttemptView{}, err
 	}
 	v := AttemptView{ID: id, Status: at.Str("status"), RoomTitle: room.Str("title"), RoomStatus: room.Str("status"), ServerTime: s.nowS(),
-		StartedAt: at.Str("started_at"), DeadlineAt: at.NStr("deadline_at"), SubmittedAt: at.NStr("submitted_at"),
+		StartedAt: at.Str("started_at"), DeadlineAt: at.NStr("deadline_at"), DurationMinutes: room.NInt("duration_minutes"), SubmittedAt: at.NStr("submitted_at"),
 		NegativeMark: room.Float("negative_mark"), MaxScore: at.Float("max_score"), Questions: []StudentQuestion{},
 		Answers: map[string]json.RawMessage{}, ResultsVisibility: room.Str("results_visibility")}
+	if room.Bool("use_question_deductions") {
+		v.NegativeMark = 0
+	}
 	var layout attemptLayout
 	_ = at.JSON("layout_json", &layout)
 	_ = at.JSON("answers_json", &v.Answers)
@@ -330,7 +344,7 @@ func (s *Service) GetAttempt(ctx context.Context, a *Actor, id string) (AttemptV
 		if !ok {
 			continue
 		}
-		q := StudentQuestion{ItemID: li.ID, Number: n + 1, Section: it.Section, Stem: it.Stem, Marks: it.Marks, Multi: it.Type == domain.TypeMCQMulti}
+		q := StudentQuestion{ItemID: li.ID, Number: n + 1, Section: it.Section, Stem: it.Stem, Marks: it.Marks, NegativeMark: effectiveDeduction(it, room), Multi: it.Type == domain.TypeMCQMulti}
 		for pos, orig := range li.Opts {
 			if orig < len(it.Options) {
 				q.Options = append(q.Options, StudentOption{Value: orig, Label: labels[pos], Text: it.Options[orig].Text})
@@ -361,7 +375,7 @@ func buildResult(at, room store.Row, items map[string]PaperItem, layout attemptL
 	_ = at.JSON("answers_json", &answers)
 	_ = at.JSON("grading_json", &grades)
 	showCorrect := room.Bool("show_correct_answers")
-	mcq, desc, graded := scoreAttempt(at, items, room.Float("negative_mark"))
+	mcq, desc, graded := scoreAttempt(at, items, room)
 	res := &AttemptResult{Status: at.Str("status"), MCQScore: mcq, DescriptiveScore: desc, TotalScore: domain.Round2(mcq + desc),
 		MaxScore: at.Float("max_score"), PendingGrading: !graded, Questions: []QuestionResult{}}
 	for _, li := range layout.Items {
@@ -371,7 +385,7 @@ func buildResult(at, room store.Row, items map[string]PaperItem, layout attemptL
 		}
 		qr := QuestionResult{ItemID: li.ID, Max: it.Marks}
 		if it.Section == "mcq" {
-			qr.Awarded = domain.GradeMCQ(it.Options, answers[li.ID].Sel, it.Marks, scoringOf(it), room.Float("negative_mark"))
+			qr.Awarded = domain.GradeMCQ(it.Options, answers[li.ID].Sel, it.Marks, scoringOf(it), effectiveDeduction(it, room))
 			c := qr.Awarded == it.Marks
 			qr.Correct = &c
 			if showCorrect {
@@ -475,7 +489,7 @@ func (s *Service) SubmitAttempt(ctx context.Context, a *Actor, id string) (Attem
 		at["status"] = domain.AttemptSubmitted
 		if err := s.DB.Batch(ctx,
 			store.S("UPDATE attempts SET status = 'submitted', submitted_at = ?, updated_at = ? WHERE id = ? AND status = 'in_progress'", now, now, id),
-			s.scoreStmt(at, items, room.Float("negative_mark"))); err != nil {
+			s.scoreStmt(at, items, room)); err != nil {
 			return AttemptView{}, err
 		}
 	}

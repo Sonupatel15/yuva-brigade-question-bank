@@ -1,36 +1,30 @@
-import { useEffect, useState } from "react";
-import { Button, Dialog, ErrorState, Field, LoadMore, Loading, PageHead } from "../../components/ui";
-import { get, qs } from "../../lib/api";
+import { useState } from "react";
+import { Button, Dialog, ErrorState, Field, Loading, PageHead, Pagination } from "../../components/ui";
 import { fmtDateTime } from "../../lib/format";
-import { useDebounced } from "../../lib/hooks";
-import type { Page } from "../../lib/types";
+import { useCursorPage, useDebounced } from "../../lib/hooks";
 
 interface AuditRow { id: string; occurredAt: string; actorName?: string; actorRole: string | null; actorId: string | null; action: string; entityType: string | null; entityId: string | null; before?: unknown; after?: unknown; ip?: string }
 
-/** Append-only audit log (spec 12.3). Admins and managers (read only). */
+/** Append-only audit log (spec 12.3). Administrators only. */
 export function Audit(): JSX.Element {
   const [f, setF] = useState({ action: "", entityType: "", from: "", to: "" });
   const df = useDebounced(f, 300);
-  const [page, setPage] = useState<Page<AuditRow> | null>(null);
-  const [error, setError] = useState<unknown>(null);
   const [open, setOpen] = useState<AuditRow | null>(null);
-  useEffect(() => {
-    setPage(null);
-    get<Page<AuditRow>>(`/audit-logs${qs({ ...df, limit: 50 })}`).then(setPage).catch(setError);
-  }, [df]);
+  const { data: page, error, loading, reload, controls } = useCursorPage<AuditRow>("/audit-logs", { ...df, limit: 25 });
   return (
     <>
       <PageHead title="Audit log" />
-      <div className="filters even-4">
-        <Field label="Action starts with" htmlFor="aa"><input id="aa" value={f.action} placeholder="auth., papers., rooms." onChange={(e) => setF({ ...f, action: e.target.value })} /></Field>
+      <div className="filters even-4 audit-filters">
+        <Field label="Action starts with" htmlFor="aa"><input id="aa" type="search" value={f.action} placeholder="auth., papers., rooms." onChange={(e) => setF({ ...f, action: e.target.value })} /></Field>
         <Field label="Entity type" htmlFor="ae"><select id="ae" value={f.entityType} onChange={(e) => setF({ ...f, entityType: e.target.value })}>
           <option value="">All</option>{["user", "question", "paper", "room", "attempt", "import_batch", "template", "settings", "mail_sender"].map((x) => <option key={x}>{x}</option>)}
         </select></Field>
         <Field label="From" htmlFor="af"><input id="af" type="date" value={f.from} onChange={(e) => setF({ ...f, from: e.target.value })} /></Field>
         <Field label="To" htmlFor="at"><input id="at" type="date" value={f.to} onChange={(e) => setF({ ...f, to: e.target.value })} /></Field>
       </div>
-      {error ? <ErrorState error={error} /> : null}
-      {!page && !error ? <Loading /> : null}
+      <Pagination {...controls} />
+      {error ? <ErrorState error={error} onRetry={reload} /> : null}
+      {loading ? <Loading /> : null}
       {page ? (
         <div className="table-wrap">
           <table className="rtable">
@@ -49,11 +43,6 @@ export function Audit(): JSX.Element {
           </table>
         </div>
       ) : null}
-      <LoadMore next={page?.nextCursor} onMore={async () => {
-        if (!page?.nextCursor) return;
-        const n = await get<Page<AuditRow>>(`/audit-logs${qs({ ...df, limit: 50, cursor: page.nextCursor })}`);
-        setPage({ ...n, items: [...page.items, ...n.items] });
-      }} />
       {open ? (
         <Dialog title={open.action} wide onClose={() => setOpen(null)}>
           <div className="split">

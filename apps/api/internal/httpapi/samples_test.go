@@ -72,6 +72,12 @@ func TestSampleWorkbooks(t *testing.T) {
 	if tax.Untagged != 7 {
 		t.Fatalf("expected 7 untagged questions, got %d", tax.Untagged)
 	}
+	var filtered service.Page[service.QuestionView]
+	topics := tax.Topics[:2]
+	admin.must("GET", "/api/v1/questions?subject=missing,"+tax.Subjects[0].ID+"&topic="+topics[0].ID+","+topics[1].ID+"&limit=100", nil, &filtered)
+	if len(filtered.Items) != topics[0].Count+topics[1].Count {
+		t.Fatalf("multi-topic selection returned %d questions; want %d", len(filtered.Items), topics[0].Count+topics[1].Count)
+	}
 
 	// Every row of the duplicates workbook must produce its Expected Result (Appendix B step 7).
 	dup := loadFixture(t, "duplicates_test.json")
@@ -127,15 +133,7 @@ func TestSampleWorkbooks(t *testing.T) {
 			t.Fatal("same seed must reproduce the same selection")
 		}
 	}
-	// Reset test data loads the sample rows.
-	var counts map[string]int
-	admin.must("POST", "/api/v1/test-data/reset", nil, &counts)
-	if counts["mcq"] != 100 || counts["descriptive"] != 20 {
-		t.Fatalf("test data %v", counts)
-	}
-	var rows []service.TestMCQRow
-	admin.must("GET", "/api/v1/test-data/mcq", nil, &rows)
-	if len(rows) != 100 || len(rows[0].Errors) != 0 {
-		t.Fatalf("test rows %d", len(rows))
+	if code := admin.do("GET", "/api/v1/test-data/mcq", nil, nil); code != 404 {
+		t.Fatalf("retired Test Data endpoint returned %d", code)
 	}
 }

@@ -34,6 +34,10 @@ func main() {
 		slog.Error("config", "err", err)
 		os.Exit(1)
 	}
+	if err := cfg.ValidateServing(); err != nil {
+		slog.Error("config", "err", err)
+		os.Exit(1)
+	}
 	driver, dsn, postgres := databaseFrom(cfg.DatabaseURL)
 	if !postgres {
 		_ = os.MkdirAll(filepath.Dir(strings.TrimPrefix(dsn, "file:")), 0o755)

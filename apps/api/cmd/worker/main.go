@@ -3,11 +3,6 @@
 // Command worker is the Cloudflare Workers entry (Go -> WebAssembly via github.com/syumai/workers).
 // It is the ONLY package that imports workers-go (spec 7.3). Everything else is shared with the
 // native server.
-//
-// STATUS: written against the workers-go API as documented at the time of writing, but NOT
-// compiled or run in the build sandbox (no module download access). Milestone M0 must verify:
-// Getenv/GetBinding signatures, D1 batch via syscall/js, sockets STARTTLS support, cron + fetch
-// coexistence, WaitUntil, and CPU time on the Free plan. See architecture/decisions/ADR-0001.
 package main
 
 import (
@@ -50,6 +45,10 @@ func boot() {
 			initErr = err
 			return
 		}
+		if err := cfg.ValidateServing(); err != nil {
+			initErr = err
+			return
+		}
 		db, err := sql.Open("d1", "DB")
 		if err != nil {
 			initErr = err
@@ -60,7 +59,7 @@ func boot() {
 			NativeBatch: d1Batch,
 			Files:       r2Files{bucket: "FILES"},
 			Dialer:      socketDialer,
-			StartTLS:    false, // use SMTP_PORT=465 on Workers unless M0 proves STARTTLS works
+			StartTLS:    false, // Worker SMTP uses implicit TLS on port 465.
 			After: func(fn func(context.Context)) {
 				cloudflare.WaitUntil(func() { fn(context.Background()) })
 			},

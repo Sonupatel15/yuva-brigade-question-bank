@@ -62,10 +62,11 @@ var errBadLogin = &domain.Error{Code: "unauthenticated", Status: http.StatusUnau
 
 // LoginInput is the login form.
 type LoginInput struct {
-	Email          string `json:"email"`
-	Password       string `json:"password"`
-	RememberMe     bool   `json:"rememberMe"`
-	TurnstileToken string `json:"turnstileToken"`
+	Email          string      `json:"email"`
+	Password       string      `json:"password"`
+	Role           domain.Role `json:"role"`
+	RememberMe     bool        `json:"rememberMe"`
+	TurnstileToken string      `json:"turnstileToken"`
 }
 
 // Login implements spec 9.2.
@@ -114,6 +115,9 @@ func (s *Service) Login(ctx context.Context, a *Actor, in LoginInput) (*Session,
 			return nil, err
 		}
 		return nil, errBadLogin
+	}
+	if in.Role != "" && string(in.Role) != u.Str("role") {
+		return nil, &domain.Error{Code: "login_role_mismatch", Status: http.StatusForbidden, Message: "Select the account type assigned to your account and try again."}
 	}
 	stmts := []store.Stmt{store.S(`UPDATE users SET failed_login_count = 0, locked_until = NULL, status = ?, last_login_at = ?, updated_at = ? WHERE id = ?`,
 		status, ts(now), ts(now), u.Str("id"))}

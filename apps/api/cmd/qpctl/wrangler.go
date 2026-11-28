@@ -1,8 +1,8 @@
 package main
 
 // A minimal database/sql driver that runs statements against a REMOTE Cloudflare D1 database
-// through `npx wrangler d1 execute`. Used only by qpctl for staging/production operations
-// (bootstrap, seed, test data, password migration, export). Writes go through a temporary
+// through the workspace's locked Wrangler. Used only by qpctl for remote operations
+// (bootstrap, seed, password migration, export). Writes go through a temporary
 // 0600 SQL file (so values never appear in process arguments) that is deleted immediately;
 // SELECTs use --command. Requires Node.js and a logged-in Wrangler (or CLOUDFLARE_API_TOKEN).
 
@@ -17,6 +17,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -69,7 +70,8 @@ func (c *wconn) run(sqlText string, query bool) ([]wresult, error) {
 		f.Close()
 		args = append(args, "--file", f.Name())
 	}
-	cmd := exec.Command("npx", args...)
+	args[0] = filepath.Join("..", "web", "node_modules", "wrangler", "bin", "wrangler.js")
+	cmd := exec.Command("node", args...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {

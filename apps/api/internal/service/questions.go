@@ -23,16 +23,20 @@ type QuestionView struct {
 	ID            string          `json:"id"`
 	Type          string          `json:"type"`
 	Stem          string          `json:"stem"`
+	Language      string          `json:"language"`
 	Options       []domain.Option `json:"options,omitempty"`
 	ModelAnswer   string          `json:"modelAnswer,omitempty"`
 	Explanation   string          `json:"explanation,omitempty"`
 	Notes         string          `json:"notes,omitempty"`
 	Marks         float64         `json:"marks"`
+	NegativeMark  float64         `json:"negativeMark"`
 	Difficulty    int             `json:"difficulty"`
 	SubjectID     *string         `json:"subjectId"`
 	SubjectName   *string         `json:"subjectName"`
 	TopicID       *string         `json:"topicId"`
 	TopicName     *string         `json:"topicName"`
+	Subjects      []string        `json:"subjects"`
+	Topics        []string        `json:"topics"`
 	Tags          []TagRef        `json:"tags"`
 	Untagged      bool            `json:"untagged"`
 	Status        string          `json:"status"`
@@ -52,13 +56,16 @@ type QuestionView struct {
 	Hash          string          `json:"-"`
 }
 
-const questionSelect = `SELECT q.*, s.name AS subject_name, t.name AS topic_name, u.full_name AS created_by_name
+const questionSelect = `SELECT q.*, s.name AS subject_name, t.name AS topic_name, u.full_name AS created_by_name,
+	(SELECT json_group_array(s2.name ORDER BY lower(s2.name)) FROM question_subjects x JOIN subjects s2 ON s2.id = x.subject_id WHERE x.question_id = q.id) AS subjects_json,
+	(SELECT json_group_array(COALESCE(s2.name || ' ', '') || '> ' || t2.name ORDER BY lower(t2.name), t2.id)
+	 FROM question_topics x JOIN topics t2 ON t2.id = x.topic_id LEFT JOIN subjects s2 ON s2.id = t2.subject_id WHERE x.question_id = q.id) AS topics_json
 	FROM questions q LEFT JOIN subjects s ON s.id = q.subject_id LEFT JOIN topics t ON t.id = q.topic_id
 	LEFT JOIN users u ON u.id = q.created_by`
 
 func questionFromRow(r store.Row) QuestionView {
-	q := QuestionView{ID: r.Str("id"), Type: r.Str("type"), Stem: r.Str("stem"), ModelAnswer: r.Str("model_answer"),
-		Explanation: r.Str("explanation"), Notes: r.Str("notes"), Marks: r.Float("marks"), Difficulty: r.Int("difficulty"),
+	q := QuestionView{ID: r.Str("id"), Type: r.Str("type"), Stem: r.Str("stem"), Language: r.Str("language"), ModelAnswer: r.Str("model_answer"),
+		Explanation: r.Str("explanation"), Notes: r.Str("notes"), Marks: r.Float("marks"), NegativeMark: r.Float("negative_mark"), Difficulty: r.Int("difficulty"),
 		SubjectID: r.NStr("subject_id"), SubjectName: r.NStr("subject_name"), TopicID: r.NStr("topic_id"), TopicName: r.NStr("topic_name"),
 		Tags: []TagRef{}, Status: r.Str("status"), ScoringMode: r.Str("scoring_mode"), Source: r.Str("source"),
 		UsageCount: r.Int("usage_count"), LastUsedAt: r.NStr("last_used_at"), ImportBatchID: r.NStr("import_batch_id"),
@@ -66,6 +73,8 @@ func questionFromRow(r store.Row) QuestionView {
 		UpdatedAt: r.Str("updated_at"), DeletedAt: r.NStr("deleted_at"), DeletedBy: r.NStr("deleted_by"), Version: r.Int("version"),
 		Hash: r.Str("content_hash")}
 	_ = r.JSON("options_json", &q.Options)
+	_ = r.JSON("subjects_json", &q.Subjects)
+	_ = r.JSON("topics_json", &q.Topics)
 	q.Untagged = q.SubjectID == nil && q.TopicID == nil && !r.Bool("has_tags")
 	return q
 }
@@ -100,9 +109,10 @@ type QuestionFilter struct {
 	Q          string
 	Difficulty []int
 	Marks      *float64
-	SubjectID  string
-	TopicID    string
-	TagID      string
+	SubjectIDs []string
+	TopicIDs   []string
+	TagIDs     []string
+	Languages  []string
 	Untagged   bool
 	CreatedBy  string
 	Status     string
@@ -141,6 +151,9 @@ func (s *Service) ListQuestions(ctx context.Context, a *Actor, f QuestionFilter)
 	if qq := strings.TrimSpace(f.Q); qq != "" {
 		where, args = append(where, "(q.stem LIKE ? OR q.options_json LIKE ? OR q.model_answer LIKE ?)"), append(args, "%"+qq+"%", "%"+qq+"%", "%"+qq+"%")
 	}
+	if len(f.Languages) > 0 {
+		where, args = append(where, "q.language IN (SELECT value FROM json_each(?))"), append(args, store.MustJSON(f.Languages))
+	}
 	if len(f.Difficulty) > 0 {
 		where = append(where, "q.difficulty IN ("+store.Placeholders(len(f.Difficulty))+")")
 		for _, d := range f.Difficulty {
@@ -150,14 +163,30 @@ func (s *Service) ListQuestions(ctx context.Context, a *Actor, f QuestionFilter)
 	if f.Marks != nil {
 		where, args = append(where, "q.marks = ?"), append(args, *f.Marks)
 	}
-	if f.SubjectID != "" {
-		where, args = append(where, "q.subject_id = ?"), append(args, f.SubjectID)
-	}
-	if f.TopicID != "" {
-		where, args = append(where, "q.topic_id = ?"), append(args, f.TopicID)
-	}
-	if f.TagID != "" {
-		where, args = append(where, "EXISTS (SELECT 1 FROM question_tags x WHERE x.question_id = q.id AND x.tag_id = ?)"), append(args, f.TagID)
+	for _, classification := range []struct {
+		kind string
+		ids  []string
+	}{{"subject", f.SubjectIDs}, {"topic", f.TopicIDs}, {"tag", f.TagIDs}} {
+		var ids []string
+		other := false
+		for _, id := range classification.ids {
+			if id == "other" {
+				other = true
+			} else {
+				ids = append(ids, id)
+			}
+		}
+		var checks []string
+		if len(ids) != 0 {
+			checks = append(checks, classificationMatch(classification.kind, " IN (SELECT value FROM json_each(?))"))
+			args = append(args, store.MustJSON(ids))
+		}
+		if other {
+			checks = append(checks, "NOT "+classificationMatch(classification.kind, " IS NOT NULL"))
+		}
+		if len(checks) != 0 {
+			where = append(where, "("+strings.Join(checks, " OR ")+")")
+		}
 	}
 	if f.Untagged {
 		where = append(where, "q.subject_id IS NULL AND q.topic_id IS NULL AND q.has_tags = 0")
@@ -207,12 +236,12 @@ func (s *Service) ListQuestions(ctx context.Context, a *Actor, f QuestionFilter)
 		}
 		p.Items = append(p.Items, questionFromRow(r))
 	}
-	if offset == 0 {
-		if c, err := s.DB.One(ctx, "SELECT COUNT(*) AS n FROM questions q WHERE "+cond, args...); err == nil && c != nil {
-			n := c.Int("n")
-			p.Total = &n
-		}
+	c, err := s.DB.One(ctx, "SELECT COUNT(*) AS n FROM questions q WHERE "+cond, args...)
+	if err != nil {
+		return Page[QuestionView]{}, err
 	}
+	n := c.Int("n")
+	p.Total = &n
 	return p, s.attachTags(ctx, p.Items)
 }
 
@@ -261,21 +290,34 @@ func (s *Service) GetQuestion(ctx context.Context, a *Actor, id string) (*Questi
 
 // QuestionInput is the editor payload (QB-04). Type is "mcq" or "descriptive".
 type QuestionInput struct {
-	Type        string          `json:"type"`
-	Stem        string          `json:"stem"`
-	Options     []domain.Option `json:"options"`
-	ModelAnswer string          `json:"modelAnswer"`
-	Explanation string          `json:"explanation"`
-	Notes       string          `json:"notes"`
-	Marks       float64         `json:"marks"`
-	Difficulty  int             `json:"difficulty"`
-	Subject     string          `json:"subject"`
-	Topic       string          `json:"topic"`
-	Tags        []string        `json:"tags"`
-	Status      string          `json:"status"`
-	ScoringMode string          `json:"scoringMode"`
-	Source      string          `json:"source"`
-	Version     int             `json:"version"`
+	Type         string          `json:"type"`
+	Stem         string          `json:"stem"`
+	Language     string          `json:"language"`
+	Options      []domain.Option `json:"options"`
+	ModelAnswer  string          `json:"modelAnswer"`
+	Explanation  string          `json:"explanation"`
+	Notes        string          `json:"notes"`
+	Marks        float64         `json:"marks"`
+	NegativeMark *float64        `json:"negativeMark,omitempty"`
+	Difficulty   int             `json:"difficulty"`
+	Subject      string          `json:"subject"`
+	Topic        string          `json:"topic"`
+	Tags         []string        `json:"tags"`
+	Status       string          `json:"status"`
+	ScoringMode  string          `json:"scoringMode"`
+	Source       string          `json:"source"`
+	Version      int             `json:"version"`
+}
+
+func decimalInput(value *float64) string {
+	if value == nil {
+		return ""
+	}
+	return strconv.FormatFloat(*value, 'f', -1, 64)
+}
+
+func classificationMatch(kind, condition string) string {
+	return "EXISTS (SELECT 1 FROM question_" + kind + "s x WHERE x.question_id = q.id AND x." + kind + "_id" + condition + ")"
 }
 
 // validateInput runs the same rules as the importer (TD-02, QB-04).
@@ -298,11 +340,11 @@ func validateInput(in QuestionInput) (excel.Question, error) {
 		if len(in.Options) > excel.MaxOptions {
 			return q, domain.ErrInvalid("options", "At most 6 options")
 		}
-		q, errs = excel.ValidateMCQ(excel.MCQRow{Row: 1, Question: in.Stem, Options: texts, CorrectAnswer: strings.Join(correct, ","),
+		q, errs = excel.ValidateMCQ(excel.MCQRow{Row: 1, Question: in.Stem, Language: in.Language, Options: texts, CorrectAnswer: strings.Join(correct, ","),
 			Difficulty: strconv.Itoa(in.Difficulty), Marks: marks, Notes: in.Notes, Subject: in.Subject, Topic: in.Topic,
-			Tags: strings.Join(in.Tags, ";"), Explanation: in.Explanation, Source: in.Source})
+			Tags: strings.Join(in.Tags, ";"), Explanation: in.Explanation, Source: in.Source, NegativeMark: decimalInput(in.NegativeMark)})
 	} else if in.Type == domain.TypeDescriptive {
-		q, errs = excel.ValidateDescriptive(excel.DescRow{Row: 1, Question: in.Stem, Answer: in.ModelAnswer,
+		q, errs = excel.ValidateDescriptive(excel.DescRow{Row: 1, Question: in.Stem, Language: in.Language, Answer: in.ModelAnswer,
 			Difficulty: strconv.Itoa(in.Difficulty), Marks: marks, Notes: in.Notes, Subject: in.Subject, Topic: in.Topic,
 			Tags: strings.Join(in.Tags, ";"), Source: in.Source})
 		q.Explanation = strings.TrimSpace(in.Explanation)
@@ -319,7 +361,22 @@ func validateInput(in QuestionInput) (excel.Question, error) {
 	return q, nil
 }
 
+func validateBankInput(in QuestionInput) (excel.Question, error) {
+	autoLanguage := strings.TrimSpace(in.Language) == "" || in.Language == "auto"
+	if autoLanguage {
+		in.Language = ""
+	}
+	q, err := validateInput(in)
+	if err == nil && autoLanguage {
+		q.Language, _ = excel.DetectLanguage(q)
+	}
+	return q, err
+}
+
 func columnField(col string) string {
+	if col == "Negative Marks" {
+		return "negativeMark"
+	}
 	switch {
 	case col == "Questions":
 		return "stem"
@@ -351,8 +408,28 @@ func normScoring(s string) string {
 	return "all_or_nothing"
 }
 
-// insertQuestionStmts builds the INSERT for a validated question plus its tag links.
-func (s *Service) insertQuestionStmts(a *Actor, id string, q excel.Question, subjectID, topicID *string, tagIDs []string,
+func primaryID(ids []string) *string {
+	if len(ids) == 0 {
+		return nil
+	}
+	return &ids[0]
+}
+
+func classificationStmts(id string, subjects, topics, tags []string) []store.Stmt {
+	var stmts []store.Stmt
+	for _, classification := range []struct {
+		kind string
+		ids  []string
+	}{{"subject", subjects}, {"topic", topics}, {"tag", tags}} {
+		for _, value := range classification.ids {
+			stmts = append(stmts, store.S("INSERT INTO question_"+classification.kind+"s(question_id, "+classification.kind+"_id) VALUES (?, ?) ON CONFLICT DO NOTHING", id, value))
+		}
+	}
+	return stmts
+}
+
+// insertQuestionStmts builds the INSERT for a validated question plus its classification links.
+func (s *Service) insertQuestionStmts(a *Actor, id string, q excel.Question, subjects, topics, tagIDs []string,
 	status, scoring string, batchID *string, sourceRef string) []store.Stmt {
 	now := s.nowS()
 	var opts any
@@ -360,14 +437,11 @@ func (s *Service) insertQuestionStmts(a *Actor, id string, q excel.Question, sub
 		opts = store.MustJSON(q.Options)
 	}
 	stmts := []store.Stmt{store.S(`INSERT INTO questions(id, type, stem, options_json, model_answer, explanation, notes, marks, difficulty,
-		subject_id, topic_id, has_tags, status, scoring_mode, source, source_ref, content_hash, import_batch_id, created_at, created_by, updated_at, updated_by)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		subject_id, topic_id, has_tags, status, scoring_mode, source, source_ref, content_hash, import_batch_id, created_at, created_by, updated_at, updated_by, negative_mark, language)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, q.Type, q.Stem, opts, strPtr(q.ModelAnswer), strPtr(q.Explanation), strPtr(q.Notes), q.Marks, q.Difficulty,
-		subjectID, topicID, len(tagIDs) > 0, status, scoring, strPtr(q.Source), strPtr(sourceRef), q.Hash, batchID, now, a.UserID, now, a.UserID)}
-	for _, t := range tagIDs {
-		stmts = append(stmts, store.S("INSERT INTO question_tags(question_id, tag_id) VALUES (?, ?) ON CONFLICT DO NOTHING", id, t))
-	}
-	return stmts
+		primaryID(subjects), primaryID(topics), len(tagIDs) > 0, status, scoring, strPtr(q.Source), strPtr(sourceRef), q.Hash, batchID, now, a.UserID, now, a.UserID, q.NegativeMark, q.Language)}
+	return append(stmts, classificationStmts(id, subjects, topics, tagIDs)...)
 }
 
 func (s *Service) activeByHash(ctx context.Context, hash, exceptID string) (store.Row, error) {
@@ -381,7 +455,7 @@ func duplicateErr(existingID string) error {
 
 // CreateQuestion adds one question from the editor.
 func (s *Service) CreateQuestion(ctx context.Context, a *Actor, in QuestionInput) (*QuestionView, error) {
-	q, err := validateInput(in)
+	q, err := validateBankInput(in)
 	if err != nil {
 		return nil, err
 	}
@@ -391,11 +465,7 @@ func (s *Service) CreateQuestion(ctx context.Context, a *Actor, in QuestionInput
 		return nil, duplicateErr(dup.Str("id"))
 	}
 	tr := newTaxResolver(s, a)
-	subj, err := tr.subject(ctx, q.Subject)
-	if err != nil {
-		return nil, err
-	}
-	topic, err := tr.topic(ctx, subj, q.Topic)
+	subj, topic, err := tr.classifications(ctx, q.Subject, q.Topic)
 	if err != nil {
 		return nil, err
 	}
@@ -428,7 +498,13 @@ func (s *Service) UpdateQuestion(ctx context.Context, a *Actor, id string, in Qu
 	if partial {
 		in = mergeQuestionInput(*cur, in)
 	}
-	q, err := validateInput(in)
+	if in.NegativeMark == nil {
+		in.NegativeMark = &cur.NegativeMark
+	}
+	if strings.TrimSpace(in.Language) == "" {
+		in.Language = cur.Language
+	}
+	q, err := validateBankInput(in)
 	if err != nil {
 		return nil, err
 	}
@@ -440,11 +516,7 @@ func (s *Service) UpdateQuestion(ctx context.Context, a *Actor, id string, in Qu
 		}
 	}
 	tr := newTaxResolver(s, a)
-	subj, err := tr.subject(ctx, q.Subject)
-	if err != nil {
-		return nil, err
-	}
-	topic, err := tr.topic(ctx, subj, q.Topic)
+	subj, topic, err := tr.classifications(ctx, q.Subject, q.Topic)
 	if err != nil {
 		return nil, err
 	}
@@ -459,17 +531,17 @@ func (s *Service) UpdateQuestion(ctx context.Context, a *Actor, id string, in Qu
 	}
 	guard := store.S(`UPDATE questions SET type = ?, stem = ?, options_json = ?, model_answer = ?, explanation = ?, notes = ?, marks = ?,
 		difficulty = ?, subject_id = ?, topic_id = ?, has_tags = ?, status = ?, scoring_mode = ?, source = ?, content_hash = ?,
-		updated_at = ?, updated_by = ?, version = version + 1 WHERE id = ? AND version = ? AND deleted_at IS NULL`,
-		q.Type, q.Stem, opts, strPtr(q.ModelAnswer), strPtr(q.Explanation), strPtr(q.Notes), q.Marks, q.Difficulty, subj, topic,
-		len(tags) > 0, normStatus(in.Status), normScoring(in.ScoringMode), strPtr(q.Source), q.Hash, now, a.UserID, id, cur.Version)
+		updated_at = ?, updated_by = ?, negative_mark = ?, language = ?, version = version + 1 WHERE id = ? AND version = ? AND deleted_at IS NULL`,
+		q.Type, q.Stem, opts, strPtr(q.ModelAnswer), strPtr(q.Explanation), strPtr(q.Notes), q.Marks, q.Difficulty, primaryID(subj), primaryID(topic),
+		len(tags) > 0, normStatus(in.Status), normScoring(in.ScoringMode), strPtr(q.Source), q.Hash, now, a.UserID, q.NegativeMark, q.Language, id, cur.Version)
 	rest := []store.Stmt{
 		store.S(`INSERT INTO question_versions(id, question_id, version_no, snapshot_json, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT(question_id, version_no) DO NOTHING`, platform.NewID(), id, cur.Version, store.MustJSON(snapshotOf(*cur)), now, a.UserID),
 		store.S("DELETE FROM question_tags WHERE question_id = ?", id),
+		store.S("DELETE FROM question_subjects WHERE question_id = ?", id),
+		store.S("DELETE FROM question_topics WHERE question_id = ?", id),
 	}
-	for _, t := range tags {
-		rest = append(rest, store.S("INSERT INTO question_tags(question_id, tag_id) VALUES (?, ?) ON CONFLICT DO NOTHING", id, t))
-	}
+	rest = append(rest, classificationStmts(id, subj, topic, tags)...)
 	rest = append(rest, s.audit(a, "questions.update", "question", id, snapshotOf(*cur), in))
 	ok, err := s.DB.Guarded(ctx, guard, rest...)
 	if err != nil {
@@ -486,14 +558,9 @@ func (s *Service) UpdateQuestion(ctx context.Context, a *Actor, id string, in Qu
 }
 
 func snapshotOf(q QuestionView) QuestionInput {
-	in := QuestionInput{Type: q.Type, Stem: q.Stem, Options: q.Options, ModelAnswer: q.ModelAnswer, Explanation: q.Explanation,
-		Notes: q.Notes, Marks: q.Marks, Difficulty: q.Difficulty, Status: q.Status, ScoringMode: q.ScoringMode, Source: q.Source, Version: q.Version}
-	if q.SubjectName != nil {
-		in.Subject = *q.SubjectName
-	}
-	if q.TopicName != nil {
-		in.Topic = *q.TopicName
-	}
+	in := QuestionInput{Type: q.Type, Stem: q.Stem, Language: q.Language, Options: q.Options, ModelAnswer: q.ModelAnswer, Explanation: q.Explanation,
+		Notes: q.Notes, Marks: q.Marks, NegativeMark: &q.NegativeMark, Difficulty: q.Difficulty, Status: q.Status, ScoringMode: q.ScoringMode, Source: q.Source, Version: q.Version,
+		Subject: strings.Join(q.Subjects, "; "), Topic: strings.Join(q.Topics, "; ")}
 	for _, t := range q.Tags {
 		in.Tags = append(in.Tags, t.Name)
 	}
@@ -505,6 +572,9 @@ func mergeQuestionInput(cur QuestionView, in QuestionInput) QuestionInput {
 	if in.Stem != "" {
 		base.Stem = in.Stem
 	}
+	if in.Language != "" {
+		base.Language = in.Language
+	}
 	if in.Options != nil {
 		base.Options = in.Options
 	}
@@ -513,6 +583,9 @@ func mergeQuestionInput(cur QuestionView, in QuestionInput) QuestionInput {
 	}
 	if in.Marks != 0 {
 		base.Marks = in.Marks
+	}
+	if in.NegativeMark != nil {
+		base.NegativeMark = in.NegativeMark
 	}
 	if in.Difficulty != 0 {
 		base.Difficulty = in.Difficulty
@@ -573,11 +646,11 @@ func (s *Service) RestoreQuestion(ctx context.Context, a *Actor, id string) (*Qu
 
 // VersionView is one entry of question history.
 type VersionView struct {
-	VersionNo int             `json:"versionNo"`
-	Snapshot  QuestionInput   `json:"snapshot"`
-	CreatedAt string          `json:"createdAt"`
-	CreatedBy *string         `json:"createdBy"`
-	ByName    string          `json:"createdByName"`
+	VersionNo int           `json:"versionNo"`
+	Snapshot  QuestionInput `json:"snapshot"`
+	CreatedAt string        `json:"createdAt"`
+	CreatedBy *string       `json:"createdBy"`
+	ByName    string        `json:"createdByName"`
 }
 
 // QuestionVersions lists previous versions, newest first.
@@ -614,6 +687,9 @@ func (s *Service) RestoreQuestionVersion(ctx context.Context, a *Actor, id strin
 		return nil, err
 	}
 	in.Version = cur.Version
+	if in.NegativeMark == nil {
+		in.NegativeMark = new(float64)
+	}
 	return s.UpdateQuestion(ctx, a, id, in, false)
 }
 
@@ -644,6 +720,12 @@ func (s *Service) BulkQuestions(ctx context.Context, a *Actor, in BulkInput) (ma
 			stmts = append(stmts, store.S("UPDATE questions SET "+set+", updated_at = ?, updated_by = ?, version = version + 1 WHERE deleted_at IS NULL AND id IN ("+ph+")",
 				append(append(vals, now, a.UserID), ids...)...))
 		}
+		replaceClassification := func(kind string, value *string) {
+			stmts = append(stmts, store.S("DELETE FROM question_"+kind+"s WHERE question_id IN (SELECT id FROM questions WHERE deleted_at IS NULL AND id IN ("+ph+"))", ids...))
+			if value != nil {
+				stmts = append(stmts, store.S("INSERT INTO question_"+kind+"s(question_id, "+kind+"_id) SELECT id, ? FROM questions WHERE deleted_at IS NULL AND id IN ("+ph+")", append([]any{*value}, ids...)...))
+			}
+		}
 		switch in.Action {
 		case "set_subject":
 			subj, err := tr.subject(ctx, in.Subject)
@@ -651,6 +733,7 @@ func (s *Service) BulkQuestions(ctx context.Context, a *Actor, in BulkInput) (ma
 				return nil, err
 			}
 			upd("subject_id = ?", subj)
+			replaceClassification("subject", subj)
 		case "set_topic":
 			subj, err := tr.subject(ctx, in.Subject)
 			if err != nil {
@@ -662,9 +745,11 @@ func (s *Service) BulkQuestions(ctx context.Context, a *Actor, in BulkInput) (ma
 			}
 			if subj != nil {
 				upd("subject_id = ?, topic_id = ?", subj, topic)
+				replaceClassification("subject", subj)
 			} else {
 				upd("topic_id = ?", topic)
 			}
+			replaceClassification("topic", topic)
 		case "add_tags", "remove_tags":
 			tagIDs, err := tr.tags(ctx, in.Tags)
 			if err != nil {
@@ -710,6 +795,7 @@ func (s *Service) BulkQuestions(ctx context.Context, a *Actor, in BulkInput) (ma
 
 // GenFilters are the include/exclude filters of spec 4.1 and 14.1.
 type GenFilters struct {
+	Languages         []string `json:"languages"`
 	IncludeSubjectIDs []string `json:"includeSubjectIds"`
 	ExcludeSubjectIDs []string `json:"excludeSubjectIds"`
 	IncludeTopicIDs   []string `json:"includeTopicIds"`
@@ -724,29 +810,24 @@ type GenFilters struct {
 func candidateWhere(f GenFilters, excludeUsedSince string) (string, []any) {
 	where := []string{"q.deleted_at IS NULL", "q.status = 'active'"}
 	var args []any
-	inList := func(col string, ids []string) string {
-		for _, id := range ids {
-			args = append(args, id)
-		}
-		return col + " IN (" + store.Placeholders(len(ids)) + ")"
+	if len(f.Languages) > 0 {
+		where, args = append(where, "q.language IN (SELECT value FROM json_each(?))"), append(args, store.MustJSON(f.Languages))
 	}
-	tagIn := func(ids []string) string {
-		for _, id := range ids {
-			args = append(args, id)
-		}
-		return "EXISTS (SELECT 1 FROM question_tags x WHERE x.question_id = q.id AND x.tag_id IN (" + store.Placeholders(len(ids)) + "))"
+	inList := func(kind string, ids []string) string {
+		args = append(args, store.MustJSON(ids))
+		return classificationMatch(kind, " IN (SELECT value FROM json_each(?))")
 	}
 	untagged := "(q.subject_id IS NULL AND q.topic_id IS NULL AND q.has_tags = 0)"
 	includeUntagged := f.IncludeUntagged == nil || *f.IncludeUntagged
 	var incl []string
 	if len(f.IncludeSubjectIDs) > 0 {
-		incl = append(incl, inList("q.subject_id", f.IncludeSubjectIDs))
+		incl = append(incl, inList("subject", f.IncludeSubjectIDs))
 	}
 	if len(f.IncludeTopicIDs) > 0 {
-		incl = append(incl, inList("q.topic_id", f.IncludeTopicIDs))
+		incl = append(incl, inList("topic", f.IncludeTopicIDs))
 	}
 	if len(f.IncludeTagIDs) > 0 {
-		incl = append(incl, tagIn(f.IncludeTagIDs))
+		incl = append(incl, inList("tag", f.IncludeTagIDs))
 	}
 	tagged := "NOT " + untagged
 	if len(incl) > 0 {
@@ -758,13 +839,13 @@ func candidateWhere(f GenFilters, excludeUsedSince string) (string, []any) {
 		where = append(where, tagged)
 	}
 	if len(f.ExcludeSubjectIDs) > 0 {
-		where = append(where, "(q.subject_id IS NULL OR NOT "+inList("q.subject_id", f.ExcludeSubjectIDs)+")")
+		where = append(where, "NOT "+inList("subject", f.ExcludeSubjectIDs))
 	}
 	if len(f.ExcludeTopicIDs) > 0 {
-		where = append(where, "(q.topic_id IS NULL OR NOT "+inList("q.topic_id", f.ExcludeTopicIDs)+")")
+		where = append(where, "NOT "+inList("topic", f.ExcludeTopicIDs))
 	}
 	if len(f.ExcludeTagIDs) > 0 {
-		where = append(where, "NOT "+tagIn(f.ExcludeTagIDs))
+		where = append(where, "NOT "+inList("tag", f.ExcludeTagIDs))
 	}
 	if excludeUsedSince != "" {
 		where, args = append(where, "(q.last_used_at IS NULL OR q.last_used_at < ?)"), append(args, excludeUsedSince)

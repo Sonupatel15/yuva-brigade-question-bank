@@ -2,17 +2,19 @@
 // so numbering and answers always match. The docx library is loaded on demand.
 import { get } from "../../lib/api";
 import { fmtMarks, safeFileName } from "../../lib/format";
+import { scriptRuns } from "../../lib/languages";
 import type { RenderModel } from "../../lib/types";
 
-async function logoData(url: string): Promise<{ data: ArrayBuffer; type: "png" | "jpg" } | null> {
-  try {
-    const res = await fetch(url, { credentials: "same-origin" });
-    if (!res.ok) return null;
-    const ct = res.headers.get("Content-Type") ?? "";
-    return { data: await res.arrayBuffer(), type: ct.includes("png") ? "png" : "jpg" };
-  } catch {
-    return null;
-  }
+async function logoData(url: string, box: number): Promise<{ data: ArrayBuffer; type: "png" | "jpg"; transformation: { width: number; height: number } }> {
+  const res = await fetch(url, { credentials: "same-origin" });
+  if (!res.ok) throw new Error(`Could not load template logo (${res.status}).`);
+  const blob = await res.blob();
+  const image = await createImageBitmap(blob);
+  const scale = Math.min(box / image.width, box / image.height);
+  const width = Math.max(1, Math.round(image.width * scale));
+  const height = Math.max(1, Math.round(image.height * scale));
+  image.close();
+  return { data: await blob.arrayBuffer(), type: blob.type.includes("png") ? "png" : "jpg", transformation: { width, height } };
 }
 
 export async function buildDocx(model: RenderModel): Promise<Blob> {
@@ -22,6 +24,7 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
   const p = model.paper;
   const isKey = model.kind === "answer_key";
   const size = t.fontSize * 2;
+  const letter = t.pageSize === "Letter";
   const none = { style: BorderStyle.NONE, size: 0, color: "FFFFFF" };
   const noBorders = { top: none, bottom: none, left: none, right: none, insideHorizontal: none, insideVertical: none };
   const para = (text: string, opts: { bold?: boolean; italic?: boolean; align?: (typeof AlignmentType)[keyof typeof AlignmentType]; keepNext?: boolean; size?: number; indent?: number; color?: string; spacingAfter?: number } = {}): InstanceType<typeof Paragraph> =>
@@ -33,31 +36,29 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
       spacing: { after: opts.spacingAfter ?? 60 },
       children: text.split("\n").flatMap((line, i) => [
         ...(i > 0 ? [new TextRun({ break: 1 })] : []),
-        new TextRun({ text: line, bold: opts.bold, italics: opts.italic, size: opts.size ?? size, color: opts.color }),
+        ...scriptRuns(line).map(({ text, script }) => new TextRun({ text, bold: opts.bold, italics: opts.italic, size: opts.size ?? size,
+          sizeComplexScript: opts.size ?? size, color: opts.color, font: script ? `Noto Sans ${script}` : undefined })),
       ]),
     });
   const header: Array<InstanceType<typeof Paragraph> | InstanceType<typeof Table>> = [];
-  const logos = await Promise.all(t.logos.map(async (l) => ({ pos: l.position, img: await logoData(l.url) })));
-  const imgRun = (pos: string): InstanceType<typeof ImageRun> | null => {
-    const l = logos.find((x) => x.pos === pos && x.img);
-    return l?.img ? new ImageRun({ type: l.img.type, data: l.img.data, transformation: { width: 64, height: 64 } }) : null;
-  };
+  const logos = await Promise.all(t.logos.map(async (l) => ({ pos: l.position, img: await logoData(l.url, 64 * (t.logoScale ?? 100) / 100) })));
+  const logoParagraphs = (pos: string, alignment: (typeof AlignmentType)[keyof typeof AlignmentType]): InstanceType<typeof Paragraph>[] =>
+    logos.filter((l) => l.pos === pos).map((l) => new Paragraph({ alignment, children: [new ImageRun(l.img)] }));
   const centreBlock = [
     para(t.institution, { bold: true, align: AlignmentType.CENTER, size: size + 8 }),
     ...(t.address ? [para(t.address, { align: AlignmentType.CENTER })] : []),
     ...t.headerLines.map((h) => para(h, { align: AlignmentType.CENTER })),
   ];
-  if (logos.some((l) => l.img)) {
+  if (logos.length) {
     const cell = (pos: string, align: (typeof AlignmentType)[keyof typeof AlignmentType]): InstanceType<typeof TableCell> => {
-      const r = imgRun(pos);
-      return new TableCell({ borders: noBorders, width: { size: 20, type: WidthType.PERCENTAGE }, children: [new Paragraph({ alignment: align, children: r ? [r] : [] })] });
+      const children = logoParagraphs(pos, align);
+      return new TableCell({ borders: noBorders, width: { size: 20, type: WidthType.PERCENTAGE }, children: children.length ? children : [new Paragraph("")] });
     };
-    const centreLogo = imgRun("centre");
     header.push(new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
       borders: noBorders,
       rows: [new TableRow({ children: [cell("left", AlignmentType.LEFT),
-        new TableCell({ borders: noBorders, width: { size: 60, type: WidthType.PERCENTAGE }, children: [...(centreLogo ? [new Paragraph({ alignment: AlignmentType.CENTER, children: [centreLogo] })] : []), ...centreBlock] }),
+        new TableCell({ borders: noBorders, width: { size: 60, type: WidthType.PERCENTAGE }, children: [...logoParagraphs("centre", AlignmentType.CENTER), ...centreBlock] }),
         cell("right", AlignmentType.RIGHT)] })],
     }));
   } else {
@@ -81,9 +82,29 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
     if (s.instructions && !isKey) body.push(para(s.instructions, { italic: true, keepNext: true }));
     for (const it of s.items) {
       const marks = t.showMarks ? `  [${fmtMarks(it.marks)}]` : "";
+      const deduction = it.negativeMark ? `  (−${fmtMarks(it.negativeMark)} if wrong)` : "";
       const multi = it.multi && !isKey ? " (more than one option may be correct)" : "";
       const hasMore = (!isKey && ((it.options?.length ?? 0) > 0 || (it.answerLines ?? 0) > 0)) || (isKey && !!it.answer);
-      body.push(para(`${it.number}. ${it.text}${multi}${marks}`, { keepNext: hasMore, spacingAfter: 40 }));
+      if (isKey) {
+        const numberWidth = 680;
+        const marksWidth = t.showMarks ? 960 : 0;
+        const pageWidth = (letter ? 12240 : 11906) - 2000;
+        const widths = [numberWidth, pageWidth - numberWidth - marksWidth, ...(t.showMarks ? [marksWidth] : [])];
+        const cells = [
+          para(`${it.number}.`, { bold: true, keepNext: hasMore, spacingAfter: 40 }),
+          para(`${it.text}${deduction}`, { keepNext: hasMore, spacingAfter: 40 }),
+          ...(t.showMarks ? [para(marks.trim(), { align: AlignmentType.RIGHT, keepNext: hasMore, spacingAfter: 40 })] : []),
+        ];
+        body.push(new Table({
+          width: { size: pageWidth, type: WidthType.DXA }, columnWidths: widths, layout: d.TableLayoutType.FIXED,
+          borders: noBorders, margins: { left: 0, right: 0 },
+          rows: [new TableRow({ children: cells.map((cell, i) => new TableCell({
+            width: { size: widths[i], type: WidthType.DXA }, children: [cell],
+          })) })],
+        }));
+      } else {
+        body.push(para(`${it.number}. ${it.text}${multi}${marks}${deduction}`, { keepNext: hasMore, spacingAfter: 40 }));
+      }
       if (it.options && !isKey) {
         if (t.optionLayout === "grid") {
           const rows: InstanceType<typeof TableRow>[] = [];
@@ -101,9 +122,9 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
         for (let i = 0; i < it.answerLines; i++) body.push(para("_".repeat(90), { color: "999999", keepNext: i < it.answerLines - 1, spacingAfter: 0 }));
       }
       if (isKey && it.answer) {
-        body.push(para(it.answer.labels?.length ? `Answer: ${it.answer.text}` : it.answer.text, { indent: 400, bold: !!it.answer.labels?.length, keepNext: !!(it.answer.explanation || it.answer.notes) }));
-        if (it.answer.explanation) body.push(para(`Explanation: ${it.answer.explanation}`, { indent: 400, italic: true }));
-        if (it.answer.notes) body.push(para(`Note: ${it.answer.notes}`, { indent: 400, italic: true }));
+        body.push(para(`Answer: ${it.answer.text}`, { indent: 680, bold: !!it.answer.labels?.length, keepNext: !!(it.answer.explanation || it.answer.notes) }));
+        if (it.answer.explanation) body.push(para(`Explanation: ${it.answer.explanation}`, { indent: 680, italic: true }));
+        if (it.answer.notes) body.push(para(`Note: ${it.answer.notes}`, { indent: 680, italic: true }));
       }
       body.push(new Paragraph({ spacing: { after: 80 }, children: [] }));
     }
@@ -112,7 +133,6 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
     new TextRun({ text: [t.footer, isKey ? `${model.publicId} / Set ${model.setCode}` : ""].filter(Boolean).join("    "), size: 18 }),
     ...(t.pageNumbers ? [new TextRun({ text: "    Page ", size: 18 }), new TextRun({ children: [PageNumber.CURRENT], size: 18 }), new TextRun({ text: " of ", size: 18 }), new TextRun({ children: [PageNumber.TOTAL_PAGES], size: 18 })] : []),
   ];
-  const letter = t.pageSize === "Letter";
   const doc = new Document({
     creator: "Question Paper Platform",
     title: `${p.title} - ${isKey ? "Answer key" : "Question paper"} - Set ${model.setCode}`,

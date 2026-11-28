@@ -1,13 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
-import { Badge, Button, Check, Difficulty, Field, FormError, PageHead, Segmented, SelectField, TextField, useUi } from "../../components/ui";
+import { useEffect, useState } from "react";
+import { Badge, Button, Check, Difficulty, Field, FormError, PageHead, Pagination, Segmented, SelectField, TextField, useUi } from "../../components/ui";
 import { ApiError, errorMessage, get, post } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
 import { difficultyLabel, fmtMarks } from "../../lib/format";
-import { useDebounced } from "../../lib/hooks";
+import { useDebounced, useListPage } from "../../lib/hooks";
 import { Link, navigate } from "../../lib/router";
 import { useTaxonomy } from "../../lib/taxonomy";
 import type { Availability, Paper, PaperDetails, Question, Template } from "../../lib/types";
 import { QuestionPicker } from "../questions/QuestionPicker";
+import { FilterChecks, LanguageFilter } from "../questions/filters";
 
 const DEFAULT_TABLE: Record<string, number[]> = {
   "1": [50, 30, 15, 5, 0], "2": [30, 35, 20, 10, 5], "3": [10, 20, 40, 20, 10], "4": [5, 10, 20, 35, 30], "5": [0, 5, 15, 30, 50],
@@ -26,6 +27,7 @@ export function distribute(n: number, pct: number[]): number[] {
 }
 
 interface Filters {
+  languages: string[];
   includeSubjectIds: string[];
   excludeSubjectIds: string[];
   includeTopicIds: string[];
@@ -43,9 +45,9 @@ interface Config {
   level: number;
   custom: { mcq: Record<string, number>; descriptive: Record<string, number> };
   filters: Filters;
-  excludeUsedWithinDays: number;
   marksOverride: { mcq: number; descriptive: number };
   useMarksOverride: boolean;
+  negativeMarkOverride: string;
   sets: number;
   shuffleOptions: boolean;
   order: "difficulty" | "random" | "as_picked";
@@ -60,10 +62,10 @@ const initial: Config = {
   difficultyMode: "level",
   level: 3,
   custom: { mcq: { "1": 0, "2": 0, "3": 0, "4": 0, "5": 0 }, descriptive: { "1": 0, "2": 0, "3": 0, "4": 0, "5": 0 } },
-  filters: { includeSubjectIds: [], excludeSubjectIds: [], includeTopicIds: [], excludeTopicIds: [], includeTagIds: [], excludeTagIds: [], includeUntagged: true },
-  excludeUsedWithinDays: 0,
+  filters: { languages: [], includeSubjectIds: [], excludeSubjectIds: [], includeTopicIds: [], excludeTopicIds: [], includeTagIds: [], excludeTagIds: [], includeUntagged: true },
   marksOverride: { mcq: 1, descriptive: 5 },
   useMarksOverride: false,
+  negativeMarkOverride: "",
   sets: 1,
   shuffleOptions: true,
   order: "difficulty",
@@ -73,21 +75,20 @@ const initial: Config = {
 
 const STEPS = ["Details", "Composition", "Scope", "Selection", "Review"] as const;
 
-function MultiPick({ label, items, value, onChange }: { label: string; items: Array<{ id: string; name: string }>; value: string[]; onChange: (v: string[]) => void }): JSX.Element {
+function MultiPick({ label, items, value, onChange }: { label: string; items: Array<{ id: string; name: string; context?: string }>; value: string[]; onChange: (v: string[]) => void }): JSX.Element {
   return (
-    <Field label={label}>
-      <select multiple value={value} onChange={(e) => onChange(Array.from((e.target as HTMLSelectElement).selectedOptions, (o: HTMLOptionElement) => o.value))} style={{ minHeight: 110 }} aria-label={label}>
-        {items.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
-      </select>
-    </Field>
+    <FilterChecks label={label} options={items.map((i) => ({ id: i.id, label: i.name, context: i.context }))} selected={value} onChange={onChange}
+      emptyLabel={label.startsWith("Exclude") ? "None" : "All"} />
   );
 }
 
 /** Five-step paper wizard: details, composition, scope, selection, review (Appendix C.3). */
 export function PaperWizard(): JSX.Element {
+  const [shareAfterSave, setShareAfterSave] = useState(false);
   const { config: pub } = useAuth();
   const tax = useTaxonomy();
   const [step, setStep] = useState(0);
+  const [quickReview, setQuickReview] = useState(false);
   const [c, setC] = useState<Config>(initial);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [avail, setAvail] = useState<Availability | null>(null);
@@ -101,33 +102,48 @@ export function PaperWizard(): JSX.Element {
   useEffect(() => {
     get<Template[]>("/templates").then((t) => {
       setTemplates(t);
-      setC((cur) => ({ ...cur, templateId: cur.templateId || t.find((x) => x.isDefault)?.id || t[0]?.id || "" }));
-    }).catch(() => undefined);
-    get<Array<{ id: string; name: string; config: Config }>>("/blueprints").then(setBlueprints).catch(() => undefined);
+      setC((cur) => ({ ...cur, templateId: cur.templateId || t.find((x) => x.isPersonalDefault)?.id || t.find((x) => x.isDefault)?.id || t[0]?.id || "" }));
+    }).catch((e: unknown) => toast(errorMessage(e), { tone: "error" }));
+    get<Array<{ id: string; name: string; config: Config }>>("/blueprints").then(setBlueprints).catch((e: unknown) => toast(errorMessage(e), { tone: "error" }));
     const fromPaper = new URLSearchParams(window.location.search).get("questions");
     if (fromPaper) setC((cur) => ({ ...cur, selectionMode: "manual" }));
-  }, []);
-  const filterKey = useDebounced(JSON.stringify([c.filters, c.excludeUsedWithinDays]), 250);
+  }, [toast]);
+  const filters = useDebounced(c.filters, 250);
   useEffect(() => {
-    post<Availability>("/questions/availability", { filters: c.filters, excludeUsedWithinDays: c.excludeUsedWithinDays }).then(setAvail).catch(() => setAvail(null));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterKey]);
+    let active = true;
+    post<Availability>("/questions/availability", { filters }).then((result) => {
+      if (active) setAvail(result);
+    }).catch((e: unknown) => {
+      if (active) {
+        setAvail(null);
+        toast(errorMessage(e), { tone: "error" });
+      }
+    });
+    return () => { active = false; };
+  }, [filters, toast]);
 
   const set = (p: Partial<Config>): void => setC((cur) => ({ ...cur, ...p }));
   const setD = (p: Partial<PaperDetails>): void => setC((cur) => ({ ...cur, details: { ...cur.details, ...p } }));
   const setF = (p: Partial<Filters>): void => setC((cur) => ({ ...cur, filters: { ...cur.filters, ...p } }));
   const pinnedList = Array.from(pinned.values());
+  const pinnedPageSize = 10;
+  const pinnedPage = useListPage(pinnedList, pinnedPageSize);
   const pinnedMCQ = pinnedList.filter((q) => q.type !== "descriptive");
   const pinnedDesc = pinnedList.filter((q) => q.type === "descriptive");
   const targets = (count: number, kind: "mcq" | "descriptive"): number[] =>
     c.difficultyMode === "custom" ? [1, 2, 3, 4, 5].map((d) => c.custom[kind][String(d)] ?? 0) : distribute(count, table[String(c.level)] ?? DEFAULT_TABLE["3"]);
   const tMCQ = targets(c.mcqCount, "mcq");
   const tDesc = targets(c.descriptiveCount, "descriptive");
-  const totalMarksEstimate = useMemo(() => {
-    if (c.selectionMode === "manual") return pinnedList.reduce((s, q) => s + q.marks, 0);
-    if (c.useMarksOverride) return c.mcqCount * c.marksOverride.mcq + c.descriptiveCount * c.marksOverride.descriptive;
-    return undefined;
-  }, [c, pinnedList]);
+  const mcqMarks = c.useMarksOverride ? c.marksOverride.mcq : 0;
+  const descMarks = c.useMarksOverride ? c.marksOverride.descriptive : 0;
+  const totalMarksEstimate = c.selectionMode === "manual"
+    ? pinnedList.reduce((s, q) => s + ((q.type === "descriptive" ? descMarks : mcqMarks) || q.marks), 0)
+    : (c.mcqCount === 0 || mcqMarks > 0) && (c.descriptiveCount === 0 || descMarks > 0)
+      ? c.mcqCount * mcqMarks + c.descriptiveCount * descMarks : undefined;
+  const topics = tax?.topics.map((topic) => {
+    const subject = tax.subjects.find((s) => s.id === topic.subjectId);
+    return { ...topic, context: subject?.name };
+  }) ?? [];
 
   const togglePin = (q: Question): void => {
     const m = new Map(pinned);
@@ -152,8 +168,8 @@ export function PaperWizard(): JSX.Element {
     level: c.level,
     custom: c.custom,
     filters: c.filters,
-    excludeUsedWithinDays: c.excludeUsedWithinDays,
     marksOverride: c.useMarksOverride ? c.marksOverride : null,
+    negativeMarkOverride: c.negativeMarkOverride === "" ? null : Number(c.negativeMarkOverride),
     sets: c.sets,
     shuffleOptions: c.shuffleOptions,
     order: c.selectionMode === "manual" ? "as_picked" : c.order,
@@ -166,7 +182,7 @@ export function PaperWizard(): JSX.Element {
     try {
       const p = await post<Paper>("/papers", payload());
       toast(`Paper ${p.publicId} saved in the Question Papers library`);
-      navigate(`/papers/${p.id}`);
+      navigate(`/papers/${p.id}${shareAfterSave ? "?share=1" : ""}`);
     } catch (e) {
       setError(e);
     } finally {
@@ -188,14 +204,14 @@ export function PaperWizard(): JSX.Element {
   const shortfall = error instanceof ApiError && error.code === "insufficient_questions" ? (error.details as Array<{ type: string; requested: number; available: number; missing: number }>) : null;
 
   const availRow = (label: string, have: number[] | undefined, want: number[]): JSX.Element => (
-    <>
-      <div className="h" style={{ textAlign: "left" }}>{label}</div>
+    <tr>
+      <th scope="row">{label}</th>
       {[0, 1, 2, 3, 4].map((i) => (
-        <div key={i} className={have && want[i] > have[i] ? "short" : ""} title={`Available ${have?.[i] ?? "-"}, target ${want[i]}`}>
-          {have?.[i] ?? "-"} <span className="muted small">/ {want[i]}</span>
-        </div>
+        <td key={i} className={have && want[i] > have[i] ? "short" : ""} title={`Available ${have?.[i] ?? "-"}, target ${want[i]}`}>
+          {have?.[i] ?? "-"} <span className="muted small nowrap">/ {want[i]}</span>
+        </td>
       ))}
-    </>
+    </tr>
   );
 
   return (
@@ -204,12 +220,34 @@ export function PaperWizard(): JSX.Element {
       <nav className="steps" aria-label="Steps">
         {STEPS.map((s, i) => (
           <button key={s} type="button" aria-current={i === step ? "step" : undefined} className={i < step ? "done" : ""}
-            onClick={() => (i < step || !canNext() ? setStep(i) : undefined)}>
+            disabled={i > step + 1 || (i === step + 1 && !!canNext())} onClick={() => {
+              setQuickReview(false);
+              setStep(i);
+            }}>
             <span className="n">{i + 1}</span>
             {s}
           </button>
         ))}
       </nav>
+      <div className="row between wizard-nav">
+        <Button onClick={() => {
+          if (step === 0) navigate("/papers");
+          else setStep(quickReview ? 1 : step - 1);
+          setQuickReview(false);
+        }}>{step === 0 ? "Cancel" : "Back"}</Button>
+        <div className="row">
+          {canNext() ? <span className="small" style={{ color: "var(--danger)" }}>{canNext()}</span> : null}
+          {step === 4 ? <Check label="Set sharing access after saving" checked={shareAfterSave} onChange={setShareAfterSave} /> : null}
+          {step === 1 && c.selectionMode === "auto" && c.filters === initial.filters ? (
+            <Button disabled={!!canNext()} onClick={() => { setQuickReview(true); setStep(4); }}>Review with default scope</Button>
+          ) : null}
+          {step < 4 ? (
+            <Button variant="primary" disabled={!!canNext()} onClick={() => setStep(step + 1)}>Next</Button>
+          ) : (
+            <Button variant="primary" busy={busy} onClick={() => void generate()}>Generate paper</Button>
+          )}
+        </div>
+      </div>
 
       {step === 0 ? (
         <section className="card">
@@ -218,13 +256,13 @@ export function PaperWizard(): JSX.Element {
             <TextField label="Title" value={c.details.title} onChange={(v) => setD({ title: v })} required autoFocus />
             <TextField label="Exam name" value={c.details.examName} onChange={(v) => setD({ examName: v })} placeholder="Mid-term examination" />
             <TextField label="Class or course" value={c.details.className} onChange={(v) => setD({ className: v })} />
-            <TextField label="Subject (printed)" value={c.details.subject} onChange={(v) => setD({ subject: v })} />
+            <TextField label="Subject" value={c.details.subject} onChange={(v) => setD({ subject: v })} />
             <TextField label="Date" type="date" value={c.details.date} onChange={(v) => setD({ date: v })} />
             <TextField label="Duration (minutes)" type="number" min={0} value={String(c.details.durationMinutes)} onChange={(v) => setD({ durationMinutes: Number(v) || 0 })} />
           </div>
           <TextField label="Additional instructions (optional)" multiline rows={3} value={c.details.instructions} onChange={(v) => setD({ instructions: v })} hint="Printed after the template's general instructions." />
           <div className="grid cols-3">
-            <SelectField label="Template" value={c.templateId} onChange={(v) => set({ templateId: v })} options={templates.map((t) => ({ value: t.id, label: t.name + (t.isDefault ? " (default)" : "") }))} />
+            <SelectField label="Template" value={c.templateId} onChange={(v) => set({ templateId: v })} options={templates.map((t) => ({ value: t.id, label: t.name + (t.isPersonalDefault ? " (my default)" : t.isDefault ? " (platform default)" : "") }))} />
             <SelectField label="Number of sets" value={String(c.sets)} onChange={(v) => set({ sets: Number(v) })}
               options={[1, 2, 3, 4, 5].map((n) => ({ value: String(n), label: n === 1 ? "1 (Set A)" : `${n} (Sets A-${"ABCDE"[n - 1]})` }))} hint="Each set has shuffled order and its own answer key." />
             <SelectField label="Question order" value={c.order} onChange={(v) => set({ order: v })}
@@ -291,10 +329,13 @@ export function PaperWizard(): JSX.Element {
           <Check label="Use fixed marks per question instead of each question's own marks" checked={c.useMarksOverride} onChange={(v) => set({ useMarksOverride: v })} />
           {c.useMarksOverride ? (
             <div className="grid cols-2">
-              <TextField label="Marks per MCQ" type="number" step="0.25" value={String(c.marksOverride.mcq)} onChange={(v) => set({ marksOverride: { ...c.marksOverride, mcq: Number(v) } })} />
-              <TextField label="Marks per descriptive question" type="number" step="0.5" value={String(c.marksOverride.descriptive)} onChange={(v) => set({ marksOverride: { ...c.marksOverride, descriptive: Number(v) } })} />
+              <TextField label="Marks per MCQ" type="number" min={0} step="0.25" value={String(c.marksOverride.mcq)} onChange={(v) => set({ marksOverride: { ...c.marksOverride, mcq: Math.max(0, Number(v)) } })} hint="0 keeps the question's own marks." />
+              <TextField label="Marks per descriptive question" type="number" min={0} step="0.5" value={String(c.marksOverride.descriptive)} onChange={(v) => set({ marksOverride: { ...c.marksOverride, descriptive: Math.max(0, Number(v)) } })} hint="0 keeps the question's own marks." />
             </div>
           ) : null}
+          <TextField label="Override MCQ deduction" type="number" min={0} max={100} step="0.01" value={c.negativeMarkOverride}
+            onChange={(v) => set({ negativeMarkOverride: v.startsWith("-") ? "0" : v })}
+            hint="Leave blank to keep each question's deduction. Enter 0 to turn deductions off for this paper." />
         </section>
       ) : null}
 
@@ -302,29 +343,30 @@ export function PaperWizard(): JSX.Element {
         <section className="card">
           <h2>Scope</h2>
           <p className="muted">Everything is included by default. An empty include list means all; exclusions always win.</p>
-          <div className="grid cols-3">
-            <MultiPick label="Include subjects" items={tax?.subjects ?? []} value={c.filters.includeSubjectIds} onChange={(v) => setF({ includeSubjectIds: v })} />
-            <MultiPick label="Include topics" items={tax?.topics ?? []} value={c.filters.includeTopicIds} onChange={(v) => setF({ includeTopicIds: v })} />
-            <MultiPick label="Include tags" items={tax?.tags ?? []} value={c.filters.includeTagIds} onChange={(v) => setF({ includeTagIds: v })} />
-            <MultiPick label="Exclude subjects" items={tax?.subjects ?? []} value={c.filters.excludeSubjectIds} onChange={(v) => setF({ excludeSubjectIds: v })} />
-            <MultiPick label="Exclude topics" items={tax?.topics ?? []} value={c.filters.excludeTopicIds} onChange={(v) => setF({ excludeTopicIds: v })} />
-            <MultiPick label="Exclude tags" items={tax?.tags ?? []} value={c.filters.excludeTagIds} onChange={(v) => setF({ excludeTagIds: v })} />
-          </div>
-          <div className="row">
-            <Check label={`Include "Untagged (Others)"${tax ? ` (${tax.untaggedCount})` : ""}`} checked={c.filters.includeUntagged} onChange={(v) => setF({ includeUntagged: v })} />
-            <label className="row small" style={{ gap: 8 }}>
-              Skip questions used in the last
-              <input type="number" min={0} style={{ width: 80 }} value={c.excludeUsedWithinDays} onChange={(e) => set({ excludeUsedWithinDays: Math.max(0, Number(e.target.value) || 0) })} aria-label="Days" />
-              days (0 = off)
-            </label>
+          <div className="stack">
+            <div className="grid cols-3">
+              <MultiPick label="Include subjects" items={tax?.subjects ?? []} value={c.filters.includeSubjectIds} onChange={(v) => setF({ includeSubjectIds: v })} />
+              <MultiPick label="Include topics" items={topics} value={c.filters.includeTopicIds} onChange={(v) => setF({ includeTopicIds: v })} />
+              <MultiPick label="Include tags" items={tax?.tags ?? []} value={c.filters.includeTagIds} onChange={(v) => setF({ includeTagIds: v })} />
+            </div>
+            <div className="grid cols-3">
+              <MultiPick label="Exclude subjects" items={tax?.subjects ?? []} value={c.filters.excludeSubjectIds} onChange={(v) => setF({ excludeSubjectIds: v })} />
+              <MultiPick label="Exclude topics" items={topics} value={c.filters.excludeTopicIds} onChange={(v) => setF({ excludeTopicIds: v })} />
+              <MultiPick label="Exclude tags" items={tax?.tags ?? []} value={c.filters.excludeTagIds} onChange={(v) => setF({ excludeTagIds: v })} />
+            </div>
+            <Check label="Include untagged questions" checked={c.filters.includeUntagged} onChange={(v) => setF({ includeUntagged: v })} />
+            <LanguageFilter selected={c.filters.languages ?? []} onChange={(languages) => setF({ languages })} />
           </div>
           <h3 style={{ marginTop: 16 }}>Available active questions per difficulty</h3>
-          <div className="avail" role="table" aria-label="Availability">
-            <div className="h" />
-            {[1, 2, 3, 4, 5].map((d) => <div key={d} className="h">Level {d}</div>)}
-            {availRow("MCQ", avail?.mcq, c.selectionMode === "manual" ? [0, 0, 0, 0, 0] : tMCQ)}
-            {availRow("Descriptive", avail?.descriptive, c.selectionMode === "manual" ? [0, 0, 0, 0, 0] : tDesc)}
-          </div>
+          <table className="avail" aria-label="Availability">
+            <thead>
+              <tr><th scope="col">Type</th>{[1, 2, 3, 4, 5].map((d) => <th key={d} scope="col" aria-label={`Difficulty level ${d}`}>L{d}</th>)}</tr>
+            </thead>
+            <tbody>
+              {availRow("MCQ", avail?.mcq, c.selectionMode === "manual" ? [0, 0, 0, 0, 0] : tMCQ)}
+              {availRow("Descriptive", avail?.descriptive, c.selectionMode === "manual" ? [0, 0, 0, 0, 0] : tDesc)}
+            </tbody>
+          </table>
           <p className="small muted" style={{ marginTop: 6 }}>
             Shown as available / target. Highlighted levels are short: the shortfall is taken from one level harder first, then one easier, and so on. Generation stops only if the total is not enough.
           </p>
@@ -353,10 +395,11 @@ export function PaperWizard(): JSX.Element {
               <div className="row small" style={{ gap: 6, marginBottom: 8 }}>
                 {[1, 2, 3, 4, 5].map((d) => <Badge key={d} tone="gray">L{d}: {pinnedList.filter((q) => q.difficulty === d).length}</Badge>)}
               </div>
-              {pinnedList.map((q, i) => (
+              <Pagination {...pinnedPage.controls} />
+              {pinnedPage.items.map((q, i) => (
                 <div key={q.id} className="item-row" style={{ padding: 8 }}>
                   <div className="body small">
-                    <strong>{i + 1}.</strong> {q.stem.slice(0, 90)}{q.stem.length > 90 ? "..." : ""}
+                    <strong>{(pinnedPage.controls.number - 1) * pinnedPageSize + i + 1}.</strong> {q.stem.slice(0, 90)}{q.stem.length > 90 ? "..." : ""}
                     <div><Difficulty value={q.difficulty} /> {q.type === "descriptive" ? "Desc." : "MCQ"}</div>
                   </div>
                   <div className="tools">
@@ -409,17 +452,6 @@ export function PaperWizard(): JSX.Element {
         </section>
       ) : null}
 
-      <div className="row between" style={{ marginTop: 8 }}>
-        <Button onClick={() => (step === 0 ? navigate("/papers") : setStep(step - 1))}>{step === 0 ? "Cancel" : "Back"}</Button>
-        <div className="row">
-          {canNext() ? <span className="small" style={{ color: "var(--danger)" }}>{canNext()}</span> : null}
-          {step < 4 ? (
-            <Button variant="primary" disabled={!!canNext()} onClick={() => setStep(step + 1)}>Next</Button>
-          ) : (
-            <Button variant="primary" busy={busy} onClick={() => void generate()}>Generate paper</Button>
-          )}
-        </div>
-      </div>
     </>
   );
 }

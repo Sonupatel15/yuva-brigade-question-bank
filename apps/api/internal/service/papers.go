@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,22 +29,23 @@ type PaperDetails struct {
 
 // GenerateInput is spec 14.1.
 type GenerateInput struct {
-	SelectionMode         string          `json:"selectionMode"` // auto | manual | mixed
-	PinnedQuestionIDs     []string        `json:"pinnedQuestionIds"`
-	MCQCount              int             `json:"mcqCount"`
-	DescriptiveCount      int             `json:"descriptiveCount"`
-	DifficultyMode        string          `json:"difficultyMode"` // level | custom
-	Level                 int             `json:"level"`
-	Custom                CustomDist      `json:"custom"`
-	Filters               GenFilters      `json:"filters"`
-	ExcludeUsedWithinDays int             `json:"excludeUsedWithinDays"`
-	MarksOverride         *MarksOverride  `json:"marksOverride"`
-	Sets                  int             `json:"sets"`
-	ShuffleOptions        bool            `json:"shuffleOptions"`
-	Order                 string          `json:"order"` // difficulty | random | as_picked
-	TemplateID            string          `json:"templateId"`
-	Details               PaperDetails    `json:"details"`
-	Seed                  int64           `json:"seed,omitempty"`
+	SelectionMode         string         `json:"selectionMode"` // auto | manual | mixed
+	PinnedQuestionIDs     []string       `json:"pinnedQuestionIds"`
+	MCQCount              int            `json:"mcqCount"`
+	DescriptiveCount      int            `json:"descriptiveCount"`
+	DifficultyMode        string         `json:"difficultyMode"` // level | custom
+	Level                 int            `json:"level"`
+	Custom                CustomDist     `json:"custom"`
+	Filters               GenFilters     `json:"filters"`
+	ExcludeUsedWithinDays int            `json:"excludeUsedWithinDays"`
+	MarksOverride         *MarksOverride `json:"marksOverride"`
+	NegativeMarkOverride  *float64       `json:"negativeMarkOverride,omitempty"`
+	Sets                  int            `json:"sets"`
+	ShuffleOptions        bool           `json:"shuffleOptions"`
+	Order                 string         `json:"order"` // difficulty | random | as_picked
+	TemplateID            string         `json:"templateId"`
+	Details               PaperDetails   `json:"details"`
+	Seed                  int64          `json:"seed,omitempty"`
 }
 
 // CustomDist gives exact counts per difficulty ("1".."5").
@@ -67,11 +69,13 @@ type PaperItem struct {
 	Position          int             `json:"position"`
 	Type              string          `json:"type"`
 	Stem              string          `json:"stem"`
+	Language          string          `json:"language"`
 	Options           []domain.Option `json:"options,omitempty"`
 	ModelAnswer       string          `json:"modelAnswer,omitempty"`
 	Explanation       string          `json:"explanation,omitempty"`
 	Notes             string          `json:"notes,omitempty"`
 	Marks             float64         `json:"marks"`
+	NegativeMark      float64         `json:"negativeMark"`
 	Difficulty        int             `json:"difficulty"`
 	IsPinned          bool            `json:"isPinned"`
 	IsEdited          bool            `json:"isEdited"`
@@ -89,33 +93,35 @@ type RoomRef struct {
 
 // PaperView is a paper in the library or editor.
 type PaperView struct {
-	ID               string          `json:"id"`
-	PublicID         string          `json:"publicId"`
-	Title            string          `json:"title"`
-	Details          PaperDetails    `json:"details"`
-	TemplateID       string          `json:"templateId"`
-	SelectionMode    string          `json:"selectionMode"`
-	Config           json.RawMessage `json:"config,omitempty"`
-	Seed             int64           `json:"seed"`
-	Status           string          `json:"status"`
-	Revision         int             `json:"revision"`
-	ParentPaperID    *string         `json:"parentPaperId,omitempty"`
-	TotalMarks       float64         `json:"totalMarks"`
-	MCQCount         int             `json:"mcqCount"`
-	DescriptiveCount int             `json:"descriptiveCount"`
-	Level            int             `json:"level,omitempty"`
-	GenerationNotes  []string        `json:"generationNotes"`
-	KeptAt           *string         `json:"keptAt,omitempty"`
-	FinalisedAt      *string         `json:"finalisedAt,omitempty"`
-	CreatedAt        string          `json:"createdAt"`
-	CreatedBy        string          `json:"createdBy"`
-	CreatedByName    string          `json:"createdByName,omitempty"`
-	UpdatedAt        string          `json:"updatedAt"`
-	Version          int             `json:"version"`
-	Items            []PaperItem     `json:"items,omitempty"`
-	Sets             []string        `json:"sets"`
-	Rooms            []RoomRef       `json:"rooms"`
-	ExportCount      int             `json:"exportCount"`
+	StaffAccess
+	ID                   string          `json:"id"`
+	PublicID             string          `json:"publicId"`
+	Title                string          `json:"title"`
+	Details              PaperDetails    `json:"details"`
+	TemplateID           string          `json:"templateId"`
+	SelectionMode        string          `json:"selectionMode"`
+	Config               json.RawMessage `json:"config,omitempty"`
+	Seed                 int64           `json:"seed"`
+	Status               string          `json:"status"`
+	Revision             int             `json:"revision"`
+	ParentPaperID        *string         `json:"parentPaperId,omitempty"`
+	TotalMarks           float64         `json:"totalMarks"`
+	NegativeMarkOverride *float64        `json:"negativeMarkOverride,omitempty"`
+	MCQCount             int             `json:"mcqCount"`
+	DescriptiveCount     int             `json:"descriptiveCount"`
+	Level                int             `json:"level,omitempty"`
+	GenerationNotes      []string        `json:"generationNotes"`
+	KeptAt               *string         `json:"keptAt,omitempty"`
+	FinalisedAt          *string         `json:"finalisedAt,omitempty"`
+	CreatedAt            string          `json:"createdAt"`
+	CreatedBy            string          `json:"createdBy"`
+	CreatedByName        string          `json:"createdByName,omitempty"`
+	UpdatedAt            string          `json:"updatedAt"`
+	Version              int             `json:"version"`
+	Items                []PaperItem     `json:"items,omitempty"`
+	Sets                 []string        `json:"sets"`
+	Rooms                []RoomRef       `json:"rooms"`
+	ExportCount          int             `json:"exportCount"`
 }
 
 type setOrder struct {
@@ -127,7 +133,7 @@ type setOrder struct {
 func paperFromRow(r store.Row) PaperView {
 	p := PaperView{ID: r.Str("id"), PublicID: r.Str("public_id"), Title: r.Str("title"), TemplateID: r.Str("template_id"),
 		SelectionMode: r.Str("selection_mode"), Config: r.RawJSON("config_json"), Seed: int64(r.Float("seed")), Status: r.Str("status"),
-		Revision: r.Int("revision"), ParentPaperID: r.NStr("parent_paper_id"), TotalMarks: r.Float("total_marks"),
+		Revision: r.Int("revision"), ParentPaperID: r.NStr("parent_paper_id"), TotalMarks: r.Float("total_marks"), NegativeMarkOverride: r.NFloat("negative_mark_override"),
 		MCQCount: r.Int("mcq_count"), DescriptiveCount: r.Int("descriptive_count"), KeptAt: r.NStr("kept_at"),
 		FinalisedAt: r.NStr("finalised_at"), CreatedAt: r.Str("created_at"), CreatedBy: r.Str("created_by"),
 		CreatedByName: r.Str("created_by_name"), UpdatedAt: r.Str("updated_at"), Version: r.Int("version"),
@@ -145,8 +151,8 @@ func paperFromRow(r store.Row) PaperView {
 
 func itemFromRow(r store.Row) PaperItem {
 	it := PaperItem{ID: r.Str("id"), QuestionID: r.Str("question_id"), QuestionVersionNo: r.Int("question_version_no"),
-		Section: r.Str("section"), Position: r.Int("position"), Type: r.Str("type"), Stem: r.Str("stem"),
-		ModelAnswer: r.Str("model_answer"), Explanation: r.Str("explanation"), Notes: r.Str("notes"), Marks: r.Float("marks"),
+		Section: r.Str("section"), Position: r.Int("position"), Type: r.Str("type"), Stem: r.Str("stem"), Language: r.Str("language"),
+		ModelAnswer: r.Str("model_answer"), Explanation: r.Str("explanation"), Notes: r.Str("notes"), Marks: r.Float("marks"), NegativeMark: r.Float("negative_mark"),
 		Difficulty: r.Int("difficulty"), IsPinned: r.Bool("is_pinned"), IsEdited: r.Bool("is_edited"), AnswerLines: r.Int("answer_lines"), ScoringMode: r.Str("q_scoring")}
 	_ = r.JSON("options_json", &it.Options)
 	return it
@@ -158,6 +164,13 @@ func newSeed() int64 { return int64(rand.Uint64() >> 12) } // fits a JS number a
 func (s *Service) GeneratePaper(ctx context.Context, a *Actor, in GenerateInput) (*PaperView, error) {
 	if err := normaliseGenerate(&in); err != nil {
 		return nil, err
+	}
+	if in.TemplateID == "" {
+		id, err := s.personalTemplateID(ctx, a)
+		if err != nil {
+			return nil, err
+		}
+		in.TemplateID = id
 	}
 	tpl, err := s.loadTemplate(ctx, in.TemplateID)
 	if err != nil {
@@ -184,6 +197,9 @@ func (s *Service) GeneratePaper(ctx context.Context, a *Actor, in GenerateInput)
 		q, ok := pinned[id]
 		if !ok {
 			return nil, domain.ErrInvalid("pinnedQuestionIds", "A selected question no longer exists or was deleted")
+		}
+		if len(in.Filters.Languages) > 0 && !slices.Contains(in.Filters.Languages, q.Language) {
+			return nil, domain.ErrInvalid("pinnedQuestionIds", "A selected question does not match the language filter")
 		}
 		if pinnedSet[id] {
 			continue
@@ -275,8 +291,8 @@ func (s *Service) GeneratePaper(ctx context.Context, a *Actor, in GenerateInput)
 	for section, list := range map[string][]QuestionView{"mcq": mcq, "descriptive": desc} {
 		for i, q := range list {
 			it := PaperItem{ID: platform.NewID(), QuestionID: q.ID, QuestionVersionNo: q.Version, Section: section, Position: i + 1,
-				Type: q.Type, Stem: q.Stem, Options: q.Options, ModelAnswer: q.ModelAnswer, Explanation: q.Explanation, Notes: q.Notes,
-				Marks: q.Marks, Difficulty: q.Difficulty, IsPinned: pinnedSet[q.ID]}
+				Type: q.Type, Stem: q.Stem, Language: q.Language, Options: q.Options, ModelAnswer: q.ModelAnswer, Explanation: q.Explanation, Notes: q.Notes,
+				Marks: q.Marks, NegativeMark: paperDeduction(q, in.NegativeMarkOverride), Difficulty: q.Difficulty, IsPinned: pinnedSet[q.ID]}
 			if in.MarksOverride != nil {
 				if section == "mcq" && in.MarksOverride.MCQ > 0 {
 					it.Marks = in.MarksOverride.MCQ
@@ -295,9 +311,9 @@ func (s *Service) GeneratePaper(ctx context.Context, a *Actor, in GenerateInput)
 	total, nm, nd := totals(items)
 	cfg := store.MustJSON(in)
 	stmts := []store.Stmt{store.S(`INSERT INTO papers(id, public_id, title, details_json, template_id, selection_mode, config_json, seed, status,
-		total_marks, mcq_count, descriptive_count, generation_notes, created_at, created_by, updated_at, updated_by)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?)`, id, publicID, strings.TrimSpace(in.Details.Title),
-		store.MustJSON(in.Details), in.TemplateID, in.SelectionMode, cfg, in.Seed, total, nm, nd, store.MustJSON(nonNil(notes)), now, a.UserID, now, a.UserID)}
+		total_marks, mcq_count, descriptive_count, generation_notes, created_at, created_by, updated_at, updated_by, negative_mark_override)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, publicID, strings.TrimSpace(in.Details.Title),
+		store.MustJSON(in.Details), in.TemplateID, in.SelectionMode, cfg, in.Seed, total, nm, nd, store.MustJSON(nonNil(notes)), now, a.UserID, now, a.UserID, in.NegativeMarkOverride)}
 	for _, it := range items {
 		stmts = append(stmts, s.insertItemStmt(id, it))
 	}
@@ -319,6 +335,17 @@ func nonNil(s []string) []string {
 
 func normaliseGenerate(in *GenerateInput) error {
 	var fe []domain.FieldError
+	if in.MarksOverride != nil && (in.MarksOverride.MCQ < 0 || in.MarksOverride.Descriptive < 0) {
+		fe = append(fe, domain.FieldError{Field: "marksOverride", Message: "Marks per question cannot be negative"})
+	}
+	if in.NegativeMarkOverride != nil {
+		if !validDeduction(*in.NegativeMarkOverride) {
+			fe = append(fe, domain.FieldError{Field: "negativeMarkOverride", Message: "Deduction must be between 0 and 100"})
+		} else {
+			n := domain.Round2(*in.NegativeMarkOverride)
+			in.NegativeMarkOverride = &n
+		}
+	}
 	switch in.SelectionMode {
 	case "auto", "manual", "mixed":
 	default:
@@ -458,6 +485,18 @@ func (s *Service) questionsByIDs(ctx context.Context, ids []string) (map[string]
 	return out, nil
 }
 
+func validDeduction(n float64) bool { return n >= 0 && n <= 100 }
+
+func paperDeduction(q QuestionView, override *float64) float64 {
+	if !domain.IsMCQ(q.Type) {
+		return 0
+	}
+	if override != nil {
+		return *override
+	}
+	return q.NegativeMark
+}
+
 func (s *Service) insertItemStmt(paperID string, it PaperItem) store.Stmt {
 	now := s.nowS()
 	var opts any
@@ -465,10 +504,10 @@ func (s *Service) insertItemStmt(paperID string, it PaperItem) store.Stmt {
 		opts = store.MustJSON(it.Options)
 	}
 	return store.S(`INSERT INTO paper_items(id, paper_id, question_id, question_version_no, section, position, type, stem, options_json,
-		model_answer, explanation, notes, marks, difficulty, is_pinned, is_edited, answer_lines, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, it.ID, paperID, it.QuestionID, it.QuestionVersionNo,
+		model_answer, explanation, notes, marks, difficulty, is_pinned, is_edited, answer_lines, created_at, updated_at, negative_mark, language)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, it.ID, paperID, it.QuestionID, it.QuestionVersionNo,
 		it.Section, it.Position, it.Type, it.Stem, opts, strPtr(it.ModelAnswer), strPtr(it.Explanation), strPtr(it.Notes), it.Marks,
-		it.Difficulty, it.IsPinned, it.IsEdited, it.AnswerLines, now, now)
+		it.Difficulty, it.IsPinned, it.IsEdited, it.AnswerLines, now, now, it.NegativeMark, it.Language)
 }
 
 // setStmts (re)builds set orders: A keeps the paper order, B-E shuffle questions within sections
@@ -525,10 +564,23 @@ func (s *Service) loadPaper(ctx context.Context, a *Actor, id string) (PaperView
 		return PaperView{}, domain.ErrNotFound("Paper")
 	}
 	p := paperFromRow(r)
-	if !a.Can(domain.PermPapersViewAll) && p.CreatedBy != a.UserID {
+	access, allowed, err := s.staffAccess(ctx, a, "papers", id, p.CreatedBy)
+	if err != nil {
+		return PaperView{}, err
+	}
+	if !allowed {
 		return PaperView{}, domain.ErrNotFound("Paper")
 	}
+	p.StaffAccess = access
 	return p, nil
+}
+
+func (s *Service) loadPaperForEdit(ctx context.Context, a *Actor, id string) (PaperView, error) {
+	p, err := s.loadPaper(ctx, a, id)
+	if err == nil && !p.CanEdit {
+		err = domain.ErrForbidden("You do not have edit access to this paper")
+	}
+	return p, err
 }
 
 func (s *Service) paperItems(ctx context.Context, paperID string) ([]PaperItem, error) {
@@ -561,7 +613,7 @@ func (s *Service) GetPaper(ctx context.Context, a *Actor, id string) (*PaperView
 	for _, r := range sets {
 		p.Sets = append(p.Sets, r.Str("set_code"))
 	}
-	if err := s.attachRooms(ctx, []*PaperView{&p}); err != nil {
+	if err := s.attachRooms(ctx, a, []*PaperView{&p}); err != nil {
 		return nil, err
 	}
 	if r, err := s.DB.One(ctx, "SELECT COUNT(*) AS n FROM exports WHERE paper_id = ?", id); err == nil && r != nil {
@@ -570,7 +622,7 @@ func (s *Service) GetPaper(ctx context.Context, a *Actor, id string) (*PaperView
 	return &p, nil
 }
 
-func (s *Service) attachRooms(ctx context.Context, ps []*PaperView) error {
+func (s *Service) attachRooms(ctx context.Context, a *Actor, ps []*PaperView) error {
 	if len(ps) == 0 {
 		return nil
 	}
@@ -580,9 +632,15 @@ func (s *Service) attachRooms(ctx context.Context, ps []*PaperView) error {
 		idx[p.ID] = p
 		ids = append(ids, p.ID)
 	}
-	for _, chunk := range store.Chunks(ids, store.MaxParams) {
-		rows, err := s.DB.Query(ctx, "SELECT id, paper_id, code, title, status FROM rooms WHERE deleted_at IS NULL AND paper_id IN ("+
-			store.Placeholders(len(chunk))+") ORDER BY created_at DESC", store.Anys(chunk)...)
+	for _, chunk := range store.Chunks(ids, store.MaxParams-4) {
+		cond := "r.deleted_at IS NULL AND r.paper_id IN (" + store.Placeholders(len(chunk)) + ")"
+		args := store.Anys(chunk)
+		if !a.Can(domain.PermRoomsManageAll) {
+			shared, shareArgs := sharedWhere("rooms", "r.id", a)
+			cond += " AND (r.created_by = ? OR " + shared + ")"
+			args = append(append(args, a.UserID), shareArgs...)
+		}
+		rows, err := s.DB.Query(ctx, "SELECT r.id, r.paper_id, r.code, r.title, r.status FROM rooms r WHERE "+cond+" ORDER BY r.created_at DESC", args...)
 		if err != nil {
 			return err
 		}
@@ -602,6 +660,7 @@ type PaperFilter struct {
 	From, To   string
 	HasSession string // yes | no
 	SubjectID  string
+	Languages  []string
 	Cursor     string
 	Limit      int
 }
@@ -611,8 +670,10 @@ func (s *Service) ListPapers(ctx context.Context, a *Actor, f PaperFilter) (Page
 	where := []string{"p.deleted_at IS NULL"}
 	var args []any
 	if !a.Can(domain.PermPapersViewAll) {
-		where, args = append(where, "p.created_by = ?"), append(args, a.UserID)
-	} else if f.CreatedBy != "" {
+		shared, shareArgs := sharedWhere("papers", "p.id", a)
+		where, args = append(where, "(p.created_by = ? OR "+shared+")"), append(append(args, a.UserID), shareArgs...)
+	}
+	if f.CreatedBy != "" {
 		where, args = append(where, "p.created_by = ?"), append(args, f.CreatedBy)
 	}
 	if f.Status != "" {
@@ -627,30 +688,50 @@ func (s *Service) ListPapers(ctx context.Context, a *Actor, f PaperFilter) (Page
 	if f.To != "" {
 		where, args = append(where, "p.created_at <= ?"), append(args, f.To+"T23:59:59.999Z")
 	}
-	switch f.HasSession {
-	case "yes":
-		where = append(where, "EXISTS (SELECT 1 FROM rooms r WHERE r.paper_id = p.id AND r.deleted_at IS NULL)")
-	case "no":
-		where = append(where, "NOT EXISTS (SELECT 1 FROM rooms r WHERE r.paper_id = p.id AND r.deleted_at IS NULL)")
+	if f.HasSession == "yes" || f.HasSession == "no" {
+		session := "EXISTS (SELECT 1 FROM rooms r WHERE r.paper_id = p.id AND r.deleted_at IS NULL"
+		if !a.Can(domain.PermRoomsManageAll) {
+			shared, shareArgs := sharedWhere("rooms", "r.id", a)
+			session += " AND (r.created_by = ? OR " + shared + ")"
+			args = append(append(args, a.UserID), shareArgs...)
+		}
+		if f.HasSession == "no" {
+			session = "NOT " + session
+		}
+		where = append(where, session+")")
 	}
 	if f.SubjectID != "" {
-		where, args = append(where, `EXISTS (SELECT 1 FROM paper_items pi JOIN questions q ON q.id = pi.question_id
-			WHERE pi.paper_id = p.id AND pi.deleted_at IS NULL AND q.subject_id = ?)`), append(args, f.SubjectID)
+		where, args = append(where, `EXISTS (SELECT 1 FROM paper_items pi JOIN question_subjects x ON x.question_id = pi.question_id
+			WHERE pi.paper_id = p.id AND pi.deleted_at IS NULL AND x.subject_id = ?)`), append(args, f.SubjectID)
+	}
+	if len(f.Languages) > 0 {
+		where, args = append(where, `EXISTS (SELECT 1 FROM paper_items pi WHERE pi.paper_id = p.id AND pi.deleted_at IS NULL
+			AND pi.language IN (SELECT value FROM json_each(?)))`), append(args, store.MustJSON(f.Languages))
 	}
 	limit := clampLimit(f.Limit)
 	offset, _ := strconv.Atoi(f.Cursor)
-	rows, err := s.DB.Query(ctx, paperSelect+" WHERE "+strings.Join(where, " AND ")+" ORDER BY p.created_at DESC, p.id DESC LIMIT ? OFFSET ?",
+	cond := strings.Join(where, " AND ")
+	count, err := s.DB.One(ctx, "SELECT COUNT(*) AS n FROM papers p WHERE "+cond, args...)
+	if err != nil {
+		return Page[PaperView]{}, err
+	}
+	rows, err := s.DB.Query(ctx, paperSelect+" WHERE "+cond+" ORDER BY p.created_at DESC, p.id DESC LIMIT ? OFFSET ?",
 		append(args, limit+1, offset)...)
 	if err != nil {
 		return Page[PaperView]{}, err
 	}
-	page := Page[PaperView]{Items: []PaperView{}}
+	total := count.Int("n")
+	page := Page[PaperView]{Items: []PaperView{}, Total: &total}
 	for i, r := range rows {
 		if i == limit {
 			page.NextCursor = strconv.Itoa(offset + limit)
 			break
 		}
 		p := paperFromRow(r)
+		p.StaffAccess, _, err = s.staffAccess(ctx, a, "papers", p.ID, p.CreatedBy)
+		if err != nil {
+			return Page[PaperView]{}, err
+		}
 		p.Config = nil
 		page.Items = append(page.Items, p)
 	}
@@ -658,7 +739,7 @@ func (s *Service) ListPapers(ctx context.Context, a *Actor, f PaperFilter) (Page
 	for i := range page.Items {
 		ptrs[i] = &page.Items[i]
 	}
-	return page, s.attachRooms(ctx, ptrs)
+	return page, s.attachRooms(ctx, a, ptrs)
 }
 
 // incrementUsage counts usage once, when a draft is first kept or finalised (spec 14.3).
@@ -669,7 +750,7 @@ func (s *Service) incrementUsage(paperID string) store.Stmt {
 
 // KeepPaper marks a draft as kept (LIB-04).
 func (s *Service) KeepPaper(ctx context.Context, a *Actor, id string) (*PaperView, error) {
-	p, err := s.loadPaper(ctx, a, id)
+	p, err := s.loadPaperForEdit(ctx, a, id)
 	if err != nil {
 		return nil, err
 	}
@@ -686,7 +767,7 @@ func (s *Service) KeepPaper(ctx context.Context, a *Actor, id string) (*PaperVie
 
 // FinalisePaper locks the paper (ED-07).
 func (s *Service) FinalisePaper(ctx context.Context, a *Actor, id string) (*PaperView, error) {
-	p, err := s.loadPaper(ctx, a, id)
+	p, err := s.loadPaperForEdit(ctx, a, id)
 	if err != nil {
 		return nil, err
 	}
@@ -716,6 +797,9 @@ func (s *Service) DeletePaper(ctx context.Context, a *Actor, id string) error {
 	if err != nil {
 		return err
 	}
+	if !p.CanShare {
+		return domain.ErrForbidden("Only the owner or an administrator can delete this paper")
+	}
 	r, err := s.DB.One(ctx, "SELECT COUNT(*) AS n FROM rooms WHERE paper_id = ? AND deleted_at IS NULL AND status IN ('draft','scheduled','open')", id)
 	if err != nil {
 		return err
@@ -730,7 +814,7 @@ func (s *Service) DeletePaper(ctx context.Context, a *Actor, id string) error {
 // ---------- Editing (spec 4.3) ----------
 
 func (s *Service) editablePaper(ctx context.Context, a *Actor, id string) (PaperView, []PaperItem, error) {
-	p, err := s.loadPaper(ctx, a, id)
+	p, err := s.loadPaperForEdit(ctx, a, id)
 	if err != nil {
 		return p, nil, err
 	}
@@ -766,14 +850,15 @@ func (s *Service) afterItemsChanged(a *Actor, p PaperView, items []PaperItem, ac
 
 // ItemPatch edits one item for this paper only (ED-02).
 type ItemPatch struct {
-	Stem            *string          `json:"stem"`
-	Options         *[]domain.Option `json:"options"`
-	ModelAnswer     *string          `json:"modelAnswer"`
-	Explanation     *string          `json:"explanation"`
-	Notes           *string          `json:"notes"`
-	Marks           *float64         `json:"marks"`
-	AnswerLines     *int             `json:"answerLines"`
-	AlsoUpdateBank  bool             `json:"alsoUpdateBank"`
+	Stem           *string          `json:"stem"`
+	Language       *string          `json:"language"`
+	Options        *[]domain.Option `json:"options"`
+	ModelAnswer    *string          `json:"modelAnswer"`
+	Explanation    *string          `json:"explanation"`
+	Notes          *string          `json:"notes"`
+	Marks          *float64         `json:"marks"`
+	AnswerLines    *int             `json:"answerLines"`
+	AlsoUpdateBank bool             `json:"alsoUpdateBank"`
 }
 
 // UpdatePaperItem edits a snapshot; with AlsoUpdateBank the bank question is edited too.
@@ -812,19 +897,24 @@ func (s *Service) UpdatePaperItem(ctx context.Context, a *Actor, paperID, itemID
 	if in.AnswerLines != nil && *in.AnswerLines >= 0 && *in.AnswerLines <= 30 {
 		it.AnswerLines = *in.AnswerLines
 	}
-	qi := QuestionInput{Type: it.Type, Stem: it.Stem, Options: it.Options, ModelAnswer: it.ModelAnswer, Explanation: it.Explanation,
+	if in.Language != nil {
+		it.Language = *in.Language
+	}
+	qi := QuestionInput{Type: it.Type, Stem: it.Stem, Language: it.Language, Options: it.Options, ModelAnswer: it.ModelAnswer, Explanation: it.Explanation,
 		Notes: it.Notes, Marks: it.Marks, Difficulty: it.Difficulty}
 	vq, err := validateInput(qi)
 	if err != nil {
 		return nil, err
 	}
 	it.Type = vq.Type
+	it.Language = vq.Language
 	if in.AlsoUpdateBank {
 		cur, err := s.loadQuestion(ctx, it.QuestionID, false)
 		if err != nil {
 			return nil, err
 		}
 		bank := snapshotOf(*cur)
+		bank.Language = it.Language
 		bank.Stem, bank.Options, bank.ModelAnswer, bank.Explanation, bank.Notes, bank.Marks = it.Stem, it.Options, it.ModelAnswer, it.Explanation, it.Notes, it.Marks
 		updated, err := s.UpdateQuestion(ctx, a, it.QuestionID, bank, false)
 		if err != nil {
@@ -837,8 +927,8 @@ func (s *Service) UpdatePaperItem(ctx context.Context, a *Actor, paperID, itemID
 		opts = store.MustJSON(it.Options)
 	}
 	stmts := []store.Stmt{store.S(`UPDATE paper_items SET stem = ?, type = ?, options_json = ?, model_answer = ?, explanation = ?, notes = ?, marks = ?,
-		answer_lines = ?, is_edited = 1, question_version_no = ?, updated_at = ? WHERE id = ?`, it.Stem, it.Type, opts, strPtr(it.ModelAnswer),
-		strPtr(it.Explanation), strPtr(it.Notes), it.Marks, it.AnswerLines, it.QuestionVersionNo, s.nowS(), it.ID)}
+		answer_lines = ?, is_edited = 1, question_version_no = ?, updated_at = ?, language = ? WHERE id = ?`, it.Stem, it.Type, opts, strPtr(it.ModelAnswer),
+		strPtr(it.Explanation), strPtr(it.Notes), it.Marks, it.AnswerLines, it.QuestionVersionNo, s.nowS(), it.Language, it.ID)}
 	stmts = append(stmts, s.afterItemsChanged(a, p, items, "papers.edit", map[string]string{"item": itemID})...)
 	if err := s.DB.Batch(ctx, stmts...); err != nil {
 		return nil, err
@@ -879,8 +969,8 @@ func (s *Service) AddPaperItems(ctx context.Context, a *Actor, paperID string, i
 		}
 		have[id] = true
 		it := PaperItem{ID: platform.NewID(), QuestionID: q.ID, QuestionVersionNo: q.Version, Section: domain.SectionOf(q.Type), Position: 10000 + added,
-			Type: q.Type, Stem: q.Stem, Options: q.Options, ModelAnswer: q.ModelAnswer, Explanation: q.Explanation, Notes: q.Notes,
-			Marks: q.Marks, Difficulty: q.Difficulty, IsPinned: true}
+			Type: q.Type, Stem: q.Stem, Language: q.Language, Options: q.Options, ModelAnswer: q.ModelAnswer, Explanation: q.Explanation, Notes: q.Notes,
+			Marks: q.Marks, NegativeMark: paperDeduction(q, p.NegativeMarkOverride), Difficulty: q.Difficulty, IsPinned: true}
 		if it.Section == "descriptive" {
 			it.AnswerLines = lines
 		}
@@ -1010,13 +1100,12 @@ func (s *Service) ReplacePaperItem(ctx context.Context, a *Actor, paperID, itemI
 		}
 		newQ = &q
 	} else {
-		orig, _ := s.questionsByIDs(ctx, []string{old.QuestionID})
 		types := groupTypes(old.Section)
 		base := "SELECT q.id FROM questions q WHERE q.deleted_at IS NULL AND q.status = 'active' AND q.difficulty = ? AND q.type IN (" + store.Placeholders(len(types)) + ")"
 		args := append([]any{old.Difficulty}, store.Anys(types)...)
 		var ids []string
-		if o, ok := orig[old.QuestionID]; ok && o.TopicID != nil {
-			rows, err := s.DB.Query(ctx, base+" AND q.topic_id = ?", append(args, *o.TopicID)...)
+		{
+			rows, err := s.DB.Query(ctx, base+" AND "+classificationMatch("topic", " IN (SELECT topic_id FROM question_topics WHERE question_id = ?)"), append(args, old.QuestionID)...)
 			if err != nil {
 				return nil, err
 			}
@@ -1050,8 +1139,8 @@ func (s *Service) ReplacePaperItem(ctx context.Context, a *Actor, paperID, itemI
 		newQ = &q
 	}
 	it := PaperItem{ID: platform.NewID(), QuestionID: newQ.ID, QuestionVersionNo: newQ.Version, Section: old.Section, Position: old.Position,
-		Type: newQ.Type, Stem: newQ.Stem, Options: newQ.Options, ModelAnswer: newQ.ModelAnswer, Explanation: newQ.Explanation, Notes: newQ.Notes,
-		Marks: newQ.Marks, Difficulty: newQ.Difficulty, AnswerLines: old.AnswerLines, IsPinned: in.Mode == "pick"}
+		Type: newQ.Type, Stem: newQ.Stem, Language: newQ.Language, Options: newQ.Options, ModelAnswer: newQ.ModelAnswer, Explanation: newQ.Explanation, Notes: newQ.Notes,
+		Marks: newQ.Marks, NegativeMark: paperDeduction(*newQ, p.NegativeMarkOverride), Difficulty: newQ.Difficulty, AnswerLines: old.AnswerLines, IsPinned: in.Mode == "pick"}
 	if old.Marks != newQ.Marks {
 		it.Marks = old.Marks // keep the paper's marks scheme stable
 	}
@@ -1069,6 +1158,9 @@ func (s *Service) CopyPaper(ctx context.Context, a *Actor, id string, revise boo
 	p, err := s.loadPaper(ctx, a, id)
 	if err != nil {
 		return nil, err
+	}
+	if revise && !p.CanEdit {
+		return nil, domain.ErrForbidden("You do not have edit access to this paper")
 	}
 	items, err := s.paperItems(ctx, id)
 	if err != nil {
@@ -1100,10 +1192,10 @@ func (s *Service) CopyPaper(ctx context.Context, a *Actor, id string, revise boo
 	newID := platform.NewID()
 	now := s.nowS()
 	stmts := []store.Stmt{store.S(`INSERT INTO papers(id, public_id, title, details_json, template_id, selection_mode, config_json, seed, status, revision,
-		parent_paper_id, total_marks, mcq_count, descriptive_count, generation_notes, created_at, created_by, updated_at, updated_by)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, newID, publicID, title, store.MustJSON(details), p.TemplateID,
+		parent_paper_id, total_marks, mcq_count, descriptive_count, generation_notes, created_at, created_by, updated_at, updated_by, negative_mark_override)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, newID, publicID, title, store.MustJSON(details), p.TemplateID,
 		p.SelectionMode, string(p.Config), p.Seed, revision, parent, p.TotalMarks, p.MCQCount, p.DescriptiveCount, store.MustJSON(p.GenerationNotes),
-		now, a.UserID, now, a.UserID)}
+		now, a.UserID, now, a.UserID, p.NegativeMarkOverride)}
 	for i := range items {
 		items[i].ID = platform.NewID()
 		stmts = append(stmts, s.insertItemStmt(newID, items[i]))

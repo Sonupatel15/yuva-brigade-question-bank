@@ -1,5 +1,5 @@
 import { Icon } from "../../components/icons";
-import { Badge, PageHead, StatusBadge } from "../../components/ui";
+import { ErrorState, Loading, PageHead, StatusBadge } from "../../components/ui";
 import { useAuth } from "../../lib/auth";
 import { fmtDate } from "../../lib/format";
 import { useApi } from "../../lib/hooks";
@@ -58,24 +58,21 @@ export function Dashboard(): JSX.Element {
         </div>
       </div>
       <div className="grid cols-2">
-        <section className="card">
-          <div className="row between">
-            <h2>Recent question papers</h2>
-            <Link to="/papers">View all</Link>
-          </div>
-          {papers.data?.items.length ? (
-            <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+        <section className="card dashboard-card">
+          <h2><Link className="dashboard-card-link" to="/papers">Recent question papers</Link></h2>
+          {papers.error ? <ErrorState error={papers.error} onRetry={papers.reload} /> : !papers.data ? <Loading label="Loading recent papers" /> : papers.data.items.length ? (
+            <ul className="dashboard-items">
               {papers.data.items.map((p) => (
-                <li key={p.id} style={{ padding: "10px 0", borderBottom: "1px solid var(--border)" }}>
-                  <div className="row between">
-                    <Link to={`/papers/${p.id}`}>
+                <li key={p.id}>
+                  <Link className="dashboard-item-link" to={`/papers/${p.id}`} aria-label={p.title}>
+                    <div className="row between">
                       <strong>{p.title}</strong>
-                    </Link>
-                    <StatusBadge status={p.status} />
-                  </div>
-                  <div className="small muted">
-                    <span className="mono">{p.publicId}</span> &middot; {p.mcqCount} MCQ, {p.descriptiveCount} descriptive &middot; {fmtDate(p.createdAt)}
-                  </div>
+                      <StatusBadge status={p.status} />
+                    </div>
+                    <div className="small muted">
+                      <span className="mono">{p.publicId}</span> &middot; {p.mcqCount} MCQ, {p.descriptiveCount} descriptive &middot; {fmtDate(p.createdAt)}
+                    </div>
+                  </Link>
                 </li>
               ))}
             </ul>
@@ -83,15 +80,12 @@ export function Dashboard(): JSX.Element {
             <p className="muted">No papers yet. Create your first paper from the question bank.</p>
           )}
         </section>
-        <section className="card">
-          <div className="row between">
-            <h2>Online sessions</h2>
-            <Link to="/sessions">View all</Link>
-          </div>
-          {rooms.data?.items.length ? (
-            <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+        <section className="card dashboard-card">
+          <h2><Link className="dashboard-card-link" to="/sessions">Online sessions</Link></h2>
+          {rooms.error ? <ErrorState error={rooms.error} onRetry={rooms.reload} /> : !rooms.data ? <Loading label="Loading recent sessions" /> : rooms.data.items.length ? (
+            <ul className="dashboard-items">
               {rooms.data.items.map((r) => (
-                <li key={r.id} style={{ padding: "10px 0", borderBottom: "1px solid var(--border)" }}>
+                <li key={r.id}>
                   <div className="row between">
                     <Link to={`/sessions/${r.id}`}>
                       <strong>{r.title}</strong>
@@ -109,23 +103,6 @@ export function Dashboard(): JSX.Element {
           )}
         </section>
       </div>
-      <section className="card">
-        <h2>Quick links</h2>
-        <div className="row">
-          <Link className="btn" to="/questions?untagged=1">
-            Untagged (Others) <Badge tone="gray">tag them</Badge>
-          </Link>
-          <Link className="btn" to="/questions/deleted">
-            Recycle bin
-          </Link>
-          <Link className="btn" to="/test-data">
-            Test data
-          </Link>
-          <a className="btn" href="/templates/question_bank_template.xlsx" download>
-            <Icon name="download" size={18} /> Excel template
-          </a>
-        </div>
-      </section>
     </>
   );
 }

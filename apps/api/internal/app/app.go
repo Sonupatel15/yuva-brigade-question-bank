@@ -83,6 +83,9 @@ func Build(cfg config.Config, o Options) (*Built, error) {
 		if len(senders) == 0 {
 			return nil, errors.New("MAIL_MODE=smtp requires MAIL_SENDERS")
 		}
+		if !o.StartTLS && cfg.SMTPPort != 465 {
+			return nil, errors.New("this runtime requires SMTP_PORT=465 for implicit TLS")
+		}
 		dial := o.Dialer
 		if dial == nil {
 			dial = mail.NativeDialer

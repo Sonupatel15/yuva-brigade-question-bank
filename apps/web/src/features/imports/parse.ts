@@ -6,10 +6,12 @@ export interface MCQRow {
   row: number;
   slNo: string;
   question: string;
+  language: string;
   options: string[];
   correctAnswer: string;
   difficulty: string;
   marks: string;
+  negativeMark: string;
   notes: string;
   subject: string;
   topic: string;
@@ -22,6 +24,7 @@ export interface DescRow {
   row: number;
   slNo: string;
   question: string;
+  language: string;
   answer: string;
   difficulty: string;
   marks: string;
@@ -39,22 +42,25 @@ export interface ParsedFile {
 }
 
 const norm = (s: string): string => s.toLowerCase().replace(/\s+/g, " ").trim();
+const optionHeader = /^option\s*(\d+|[a-z])$/;
+const optionNumber = (label: string): number => /^[a-z]$/.test(label) ? label.charCodeAt(0) - 96 : Number(label);
 
 const aliases: Record<string, string> = {
   "sl no": "slNo", "sl. no": "slNo", "sl. no.": "slNo", "s no": "slNo", "serial no": "slNo",
-  questions: "question", question: "question",
+  questions: "question", question: "question", language: "language",
   "correct answer": "correctAnswer", answer: "answer", answers: "answer",
   "difficulty level (1-5)": "difficulty", "difficulty level": "difficulty", difficulty: "difficulty",
   marks: "marks", "notes/comment": "notes", notes: "notes", comment: "notes", "notes / comment": "notes",
-  subject: "subject", topic: "topic", tags: "tags", explanation: "explanation", source: "source",
+  subject: "subject", subjects: "subject", topic: "topic", topics: "topic", tags: "tags", explanation: "explanation", source: "source",
+  "negative marks": "negativeMark", "negative mark": "negativeMark",
 };
 
 function headerMap(header: string[]): Map<string, number> {
   const m = new Map<string, number>();
   header.forEach((h, i) => {
     const n = norm(h ?? "");
-    const opt = /^option\s*([1-6])$/.exec(n);
-    const key = opt ? `option${opt[1]}` : aliases[n];
+    const opt = optionHeader.exec(n);
+    const key = opt ? `option${optionNumber(opt[1])}` : aliases[n];
     if (key && !m.has(key)) m.set(key, i);
   });
   return m;
@@ -64,16 +70,20 @@ function rowsToObjects(rows: SheetRows, kind: "mcq" | "descriptive"): { mcq: MCQ
   const out = { mcq: [] as MCQRow[], descriptive: [] as DescRow[] };
   if (rows.length === 0) return out;
   const hm = headerMap(rows[0] ?? []);
+  const unsupported = [...hm].filter(([key]) => key.startsWith("option") && !/^option[1-6]$/.test(key));
   const cell = (r: string[], k: string): string => {
     const i = hm.get(k);
     return i === undefined ? "" : (r[i] ?? "").toString();
   };
   rows.slice(1).forEach((r, idx) => {
     if (!r || r.every((c) => !c || !String(c).trim())) return;
-    const base = { row: idx + 2, slNo: cell(r, "slNo"), question: cell(r, "question"), difficulty: cell(r, "difficulty"), marks: cell(r, "marks"),
+    const base = { row: idx + 2, slNo: cell(r, "slNo"), question: cell(r, "question"), language: cell(r, "language"), difficulty: cell(r, "difficulty"), marks: cell(r, "marks"),
       notes: cell(r, "notes"), subject: cell(r, "subject"), topic: cell(r, "topic"), tags: cell(r, "tags"), source: cell(r, "source") };
     if (kind === "mcq") {
-      out.mcq.push({ ...base, options: [1, 2, 3, 4, 5, 6].map((n) => cell(r, `option${n}`)), correctAnswer: cell(r, "correctAnswer"), explanation: cell(r, "explanation") });
+      if (unsupported.some(([, i]) => String(r[i] ?? "").trim())) {
+        throw new Error(`MCQ row ${idx + 2}: only Option 1-6 (or A-F) are supported. Fix the file and upload it again.`);
+      }
+      out.mcq.push({ ...base, options: [1, 2, 3, 4, 5, 6].map((n) => cell(r, `option${n}`)), correctAnswer: cell(r, "correctAnswer"), explanation: cell(r, "explanation"), negativeMark: cell(r, "negativeMark") });
     } else {
       out.descriptive.push({ ...base, answer: cell(r, "answer") });
     }

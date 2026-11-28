@@ -17,6 +17,7 @@ import (
 
 	"qpp/api/internal/app"
 	"qpp/api/internal/config"
+	"qpp/api/internal/mail"
 	"qpp/api/internal/platform"
 	"qpp/api/internal/service"
 	"qpp/api/internal/store"
@@ -37,6 +38,11 @@ func setup(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	db.SetMaxOpenConns(1)
 	if _, err := store.Migrate(context.Background(), store.Open(db, false), "../../../../db/migrations"); err != nil {
 		t.Fatal(err)
@@ -66,6 +72,44 @@ func setup(t *testing.T) *env {
 type client struct {
 	e    *env
 	http *http.Client
+}
+
+type testMailTransport func(mail.Message) error
+
+func (f testMailTransport) Send(_ context.Context, _ mail.SenderCredential, msg mail.Message) error {
+	return f(msg)
+}
+
+func TestMailDiagnosticOnlyAttemptsItsOwnMessage(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	s := e.b.Service
+	if err := s.DB.Batch(ctx, s.Mail.Enqueue("older@example.test", "test", nil)); err != nil {
+		t.Fatal(err)
+	}
+	var recipients []string
+	s.Mail.Transport = testMailTransport(func(msg mail.Message) error {
+		recipients = append(recipients, msg.To)
+		if msg.To == "diagnostic@example.test" {
+			return fmt.Errorf("SMTP connection refused")
+		}
+		return nil
+	})
+	if err := s.Mail.SendTest(ctx, "diagnostic@example.test"); err == nil || !strings.Contains(err.Error(), "SMTP connection refused") {
+		t.Fatalf("diagnostic must report its own delivery failure, got %v", err)
+	}
+	if len(recipients) != 1 || recipients[0] != "diagnostic@example.test" {
+		t.Fatalf("unexpected SMTP recipients: %v", recipients)
+	}
+	e.clock.T = e.clock.T.Add(16 * time.Minute)
+	s.Mail.Transport = e.b.Mailbox
+	if err := s.Mail.SendTest(ctx, "success@example.test"); err != nil {
+		t.Fatal(err)
+	}
+	messages := e.b.Mailbox.Recent(3)
+	if len(messages) != 1 || messages[0].To != "success@example.test" {
+		t.Fatalf("expected to send only the new diagnostic, got %v", messages)
+	}
 }
 
 func (e *env) client() *client {
@@ -133,10 +177,255 @@ func (e *env) userClient(admin *client, email, role string) *client {
 	return c
 }
 
+func TestAdminAccountCreation(t *testing.T) {
+	e := setup(t)
+	admin := e.adminClient()
+	const password = "Temp#1234"
+	missing := map[string]any{"email": "invite@example.test", "fullName": "Invite User", "role": "student", "useTemporaryPassword": true}
+	if code := admin.do("POST", "/api/v1/users", missing, nil); code != 422 {
+		t.Fatalf("manual creation without a password: got %d, want 422", code)
+	}
+	delete(missing, "useTemporaryPassword")
+	var invited struct{ Status string }
+	admin.must("POST", "/api/v1/users", missing, &invited)
+	if invited.Status != "pending" {
+		t.Fatalf("email invitation status: %q", invited.Status)
+	}
+	for _, role := range []string{"student", "setter", "admin"} {
+		t.Run(role, func(t *testing.T) {
+			email := role + "@example.test"
+			input := map[string]any{"email": email, "fullName": "New Account", "role": role, "useTemporaryPassword": true, "tempPassword": password}
+			var data json.RawMessage
+			admin.must("POST", "/api/v1/users", input, &data)
+			var created struct {
+				ID, Role, Status   string
+				MustChangePassword bool
+			}
+			if err := json.Unmarshal(data, &created); err != nil {
+				t.Fatal(err)
+			}
+			if created.Role != role || created.Status != "active" || !created.MustChangePassword || bytes.Contains(data, []byte(password)) {
+				t.Fatal("expected an active account with a required password change and no password in the response")
+			}
+			c := e.client()
+			c.login(email, password)
+			var denied json.RawMessage
+			if code := c.do("GET", "/api/v1/questions", nil, &denied); code != 403 || !bytes.Contains(denied, []byte("password_change_required")) {
+				t.Fatalf("expected forced password change, got %d %s", code, denied)
+			}
+			c.must("POST", "/api/v1/auth/change-password", map[string]string{"currentPassword": password, "newPassword": "New#2027"}, nil)
+			path := "/api/v1/users/" + created.ID
+			admin.must("PATCH", path, map[string]string{"status": "disabled"}, nil)
+			if code := c.do("POST", "/api/v1/auth/refresh", nil, nil); code != 401 {
+				t.Fatalf("disabled account could refresh: %d", code)
+			}
+			admin.must("PATCH", path, map[string]string{"status": "active"}, nil)
+			c.login(email, "New#2027")
+		})
+	}
+}
+
 func mcq(n int, diff int, topic string) map[string]any {
 	return map[string]any{"row": n + 1, "slNo": fmt.Sprint(n), "question": fmt.Sprintf("Sample question number %d about %s?", n, topic),
-		"options": []string{fmt.Sprintf("Alpha %d", n), fmt.Sprintf("Beta %d", n), fmt.Sprintf("Gamma %d", n), fmt.Sprintf("Delta %d", n)},
+		"options":       []string{fmt.Sprintf("Alpha %d", n), fmt.Sprintf("Beta %d", n), fmt.Sprintf("Gamma %d", n), fmt.Sprintf("Delta %d", n)},
 		"correctAnswer": "2", "difficulty": fmt.Sprint(diff), "marks": "", "topic": topic, "subject": "History", "tags": "sample; t" + fmt.Sprint(diff)}
+}
+
+func TestStaffSharingAndTemplateDefaults(t *testing.T) {
+	e := setup(t)
+	admin := e.adminClient()
+	owner := e.userClient(admin, "owner@example.test", "setter")
+	teacher := e.userClient(admin, "teacher@example.test", "setter")
+	var account service.UserView
+	teacher.must("GET", "/api/v1/me", nil, &account)
+	groupInput := service.TeacherGroup{Name: "Moderators", Members: []string{account.ID}}
+	admin.must("POST", "/api/v1/teacher-groups", groupInput, nil)
+	var directory service.TeacherDirectory
+	admin.must("GET", "/api/v1/staff-directory", nil, &directory)
+	if len(directory.Groups) != 1 || len(directory.Groups[0].Members) != 1 {
+		t.Fatal("expected populated teacher group")
+	}
+	groupID := directory.Groups[0].ID
+
+	var templates []service.TemplateView
+	teacher.must("GET", "/api/v1/templates", nil, &templates)
+	platformTemplate := templates[0].ID
+	if code := teacher.do("PATCH", "/api/v1/templates/"+platformTemplate, map[string]string{"name": "Forbidden edit"}, nil); code != 403 {
+		t.Fatalf("admin template cannot be edited by a teacher; got %d", code)
+	}
+	var tpl service.TemplateView
+	owner.must("POST", "/api/v1/templates", map[string]string{"name": "Teacher template"}, &tpl)
+	owner.must("PUT", "/api/v1/templates/personal-default", map[string]string{"templateId": tpl.ID}, nil)
+	teacher.must("GET", "/api/v1/templates", nil, &templates)
+	for _, entry := range templates {
+		if entry.IsPersonalDefault || (entry.ID == tpl.ID && entry.CanEdit) {
+			t.Fatal("template defaults and edit rights must not leak between teachers")
+		}
+	}
+
+	var q service.QuestionView
+	owner.must("POST", "/api/v1/questions", map[string]any{"type": "descriptive", "stem": "Explain the answer", "modelAnswer": "A model answer", "difficulty": 2}, &q)
+	var paper service.PaperView
+	owner.must("POST", "/api/v1/papers", map[string]any{"selectionMode": "manual", "pinnedQuestionIds": []string{q.ID},
+		"details": map[string]string{"title": "Shared exam"}}, &paper)
+	if paper.TemplateID != tpl.ID {
+		t.Fatal("generation did not use the owner's personal default")
+	}
+	paperPath := "/api/v1/papers/" + paper.ID
+	if code := teacher.do("GET", paperPath, nil, nil); code != 404 {
+		t.Fatalf("unshared paper was visible: %d", code)
+	}
+	paperShare := "/api/v1/staff-shares/papers/" + paper.ID
+	owner.must("PUT", paperShare, map[string]any{"grants": []service.ShareGrant{{TargetType: "group", TargetID: groupID, Permission: "view"}}}, nil)
+	var library service.Page[service.PaperView]
+	teacher.must("GET", "/api/v1/papers", nil, &library)
+	if len(library.Items) != 1 || library.Items[0].CanEdit || library.Items[0].CanShare {
+		t.Fatal("view-only group grant did not yield read-only library access")
+	}
+	if code := teacher.do("POST", paperPath+"/keep", nil, nil); code != 403 {
+		t.Fatalf("view-only teacher could modify a paper: %d", code)
+	}
+	if code := teacher.do("POST", paperPath+"/finalise", nil, nil); code != 403 {
+		t.Fatalf("view-only teacher could finalise a paper: %d", code)
+	}
+	owner.must("PUT", paperShare, map[string]any{"grants": []service.ShareGrant{{TargetType: "teacher", TargetID: account.ID, Permission: "edit"}}}, nil)
+	teacher.must("POST", paperPath+"/keep", nil, nil)
+	if code := teacher.do("PUT", paperShare, map[string]any{"grants": []any{}}, nil); code != 404 {
+		t.Fatalf("editor could change paper access: %d", code)
+	}
+	admin.must("POST", paperPath+"/finalise", nil, &paper)
+	if paper.Status != "finalised" {
+		t.Fatalf("administrator could not finalise another staff member's paper: %+v", paper)
+	}
+	var room service.RoomView
+	owner.must("POST", "/api/v1/rooms", map[string]any{"paperId": paper.ID}, &room)
+	roomPath := "/api/v1/rooms/" + room.ID
+	owner.must("PUT", "/api/v1/staff-shares/rooms/"+room.ID, map[string]any{"grants": []service.ShareGrant{{TargetType: "group", TargetID: groupID, Permission: "grade"}}}, nil)
+	teacher.must("GET", roomPath+"/grading", nil, nil)
+	if code := teacher.do("POST", roomPath+"/open", nil, nil); code != 403 {
+		t.Fatalf("grading grant unexpectedly allowed room management: %d", code)
+	}
+	groupInput.Members = []string{}
+	admin.must("PUT", "/api/v1/teacher-groups/"+groupID, groupInput, nil)
+	if code := teacher.do("GET", roomPath+"/grading", nil, nil); code != 404 {
+		t.Fatalf("removing group membership did not revoke grading access: %d", code)
+	}
+	admin.must("GET", roomPath+"/grading", nil, nil)
+	owner.must("PUT", paperShare, map[string]any{"grants": []service.ShareGrant{}}, nil)
+	owner.must("PUT", "/api/v1/staff-shares/rooms/"+room.ID, map[string]any{"grants": []service.ShareGrant{{TargetType: "teacher", TargetID: account.ID, Permission: "edit"}}}, nil)
+	if code := teacher.do("GET", paperPath, nil, nil); code != 404 {
+		t.Fatalf("session editor unexpectedly gained access to the paper: %d", code)
+	}
+	teacher.must("GET", roomPath, nil, &room)
+	if !room.CanEdit || room.CanGrade || len(room.PaperSets) != 1 || room.PaperSets[0] != "A" {
+		t.Fatalf("session editor needs the available set codes without broader access: %+v", room)
+	}
+	teacher.must("PATCH", roomPath, map[string]any{"title": "Edited session", "setMode": "single", "setCode": "A", "version": room.Version}, &room)
+	if room.Title != "Edited session" {
+		t.Fatalf("session-only editor could not save changes: %+v", room)
+	}
+	teacher.must("POST", roomPath+"/open", nil, nil)
+	teacher.must("POST", roomPath+"/close", nil, &room)
+	if room.Status != "closed" {
+		t.Fatalf("session-only editor could not close the session: %+v", room)
+	}
+}
+
+func TestQuestionAndPaperLanguageFilters(t *testing.T) {
+	e := setup(t)
+	admin := e.adminClient()
+	const stem = "\u0c95\u0ca8\u0ccd\u0ca8\u0ca1 language question"
+	var question service.QuestionView
+	admin.must("POST", "/api/v1/questions", map[string]any{"type": "descriptive", "stem": stem, "modelAnswer": "A model answer", "difficulty": 2, "language": "Kannada"}, &question)
+	if question.Language != "kn" || question.Stem != stem {
+		t.Fatalf("language or Unicode text did not round-trip: %+v", question)
+	}
+	var questions service.Page[service.QuestionView]
+	admin.must("GET", "/api/v1/questions?language=hi", nil, &questions)
+	if len(questions.Items) != 0 {
+		t.Fatal("wrong language matched")
+	}
+	admin.must("GET", "/api/v1/questions?language=kn", nil, &questions)
+	if len(questions.Items) != 1 || questions.Total == nil || *questions.Total != 1 {
+		t.Fatal("Kannada filter did not match")
+	}
+	var available service.Availability
+	admin.must("POST", "/api/v1/questions/availability", map[string]any{"filters": map[string]any{"languages": []string{"kn"}}}, &available)
+	if available.Descriptive[1] != 1 {
+		t.Fatalf("automatic selection did not match an untagged Kannada question: %+v", available)
+	}
+	var paper service.PaperView
+	admin.must("POST", "/api/v1/papers", map[string]any{"selectionMode": "manual", "pinnedQuestionIds": []string{question.ID}, "details": map[string]string{"title": "Kannada paper"}}, &paper)
+	admin.must("PATCH", "/api/v1/questions/"+question.ID, map[string]any{"partial": true, "language": "en"}, nil)
+	var papers service.Page[service.PaperView]
+	admin.must("GET", "/api/v1/papers?language=kn&from=2026-12-01&to=2026-12-01", nil, &papers)
+	if len(papers.Items) != 1 || papers.Items[0].ID != paper.ID {
+		t.Fatal("saved paper did not retain the Kannada language snapshot")
+	}
+}
+
+func TestQuestionEditorAutoDetectsOnlyWhenRequestedOrOnCreate(t *testing.T) {
+	admin := setup(t).adminClient()
+	var question service.QuestionView
+	admin.must("POST", "/api/v1/questions", map[string]any{
+		"type": "descriptive", "stem": "भारत की राजधानी क्या है?", "modelAnswer": "नई दिल्ली", "difficulty": 2,
+	}, &question)
+	if question.Language != "hi" {
+		t.Fatalf("omitted language on create = %q; want hi", question.Language)
+	}
+	path := "/api/v1/questions/" + question.ID
+	admin.must("PATCH", path, map[string]any{"partial": true, "language": "und"}, &question)
+	if question.Language != "und" {
+		t.Fatalf("explicit Unspecified = %q; want und", question.Language)
+	}
+	admin.must("PATCH", path, map[string]any{"partial": true, "stem": "भारताची राजधानी कोणती आहे?"}, &question)
+	if question.Language != "und" {
+		t.Fatalf("omitted language on edit = %q; want und", question.Language)
+	}
+	admin.must("PATCH", path, map[string]any{"partial": true, "language": "auto"}, &question)
+	if question.Language != "mr" {
+		t.Fatalf("explicit auto after edit = %q; want mr", question.Language)
+	}
+}
+
+func TestImportLanguageReviewAndTwoOptions(t *testing.T) {
+	e := setup(t)
+	staff := e.adminClient()
+	var batch service.CreateImportResult
+	staff.must("POST", "/api/v1/imports", map[string]any{"fileName": "languages.xlsx", "fileSha256": strings.Repeat("c", 64), "totalRows": 5}, &batch)
+	path := "/api/v1/imports/" + batch.Batch.ID
+	rows := []map[string]any{
+		{"row": 2, "question": "\u0c88 \u0c89\u0ca4\u0ccd\u0ca4\u0cb0 \u0cb8\u0cb0\u0cbf\u0caf\u0cc7?", "options": []string{"Yes", "No"}, "correctAnswer": "B"},
+		{"row": 3, "question": "What is given \u0c87\u0cb2\u0ccd\u0cb2\u0cbf?", "options": []string{"Yes", "No"}, "correctAnswer": "A"},
+		{"row": 4, "question": "Where is the palace?", "language": "Kannada", "options": []string{"Here", "There"}, "correctAnswer": "B"},
+		{"row": 5, "question": "Is the data correct?", "options": []string{"Yes"}, "correctAnswer": "A"},
+		{"row": 6, "question": "2 + 2 = ?", "options": []string{"ನಾಲ್ಕು", "ಐದು"}, "correctAnswer": "A"},
+	}
+	for _, row := range rows {
+		row["difficulty"] = "2"
+	}
+	chunk := map[string]any{"mcq": rows, "final": true}
+	var report []service.ImportRowResult
+	staff.must("POST", path+"/rows", chunk, &report)
+	if len(report) != 5 || report[0].Language != "kn" || !report[0].DetectedLanguage ||
+		report[1].Language != "und" || report[1].LanguageReview == "" ||
+		report[2].Language != "kn" || report[2].DetectedLanguage || report[2].LanguageReview != "" ||
+		report[3].Status != "invalid" || report[3].Stem != rows[3]["question"] ||
+		report[4].Language != "kn" || !report[4].DetectedLanguage {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+	var committed service.ImportBatchView
+	staff.must("POST", path+"/commit", chunk, &committed)
+	staff.must("GET", path, nil, &committed)
+	if committed.InsertedRows != 4 || committed.InvalidRows != 1 || len(committed.Rows) != 5 {
+		t.Fatalf("unexpected commit: %+v", committed)
+	}
+	var question service.QuestionView
+	staff.must("GET", "/api/v1/questions/"+committed.Rows[0].QuestionID, nil, &question)
+	if question.Language != "kn" || question.Stem != rows[0]["question"] ||
+		len(question.Options) != 2 || question.Options[0].Text != "Yes" || question.Options[0].Correct || !question.Options[1].Correct {
+		t.Fatalf("unexpected question: %+v", question)
+	}
 }
 
 func TestEndToEnd(t *testing.T) {
@@ -145,23 +434,15 @@ func TestEndToEnd(t *testing.T) {
 
 	// ----- roles -----
 	setter := e.userClient(admin, "setter@example.test", "setter")
-	manager := e.userClient(admin, "manager@example.test", "manager")
 	student := e.userClient(admin, "student@example.test", "student")
-	if code := manager.do("POST", "/api/v1/users", map[string]string{"email": "x@example.test", "fullName": "X", "role": "admin"}, nil); code != 403 {
-		t.Fatalf("manager must not create admins: %d", code)
+	if code := admin.do("POST", "/api/v1/users", map[string]string{"email": "x@example.test", "fullName": "X", "role": "manager"}, nil); code != 422 {
+		t.Fatalf("retired role must not be created: %d", code)
 	}
-	var users service.Page[service.UserView]
-	manager.must("GET", "/api/v1/users", nil, &users)
-	for _, u := range users.Items {
-		if u.Role == "admin" || u.Role == "manager" {
-			t.Fatal("manager must only see setters and students")
-		}
+	if code := setter.do("GET", "/api/v1/users", nil, nil); code != 403 {
+		t.Fatalf("setter cannot list users: %d", code)
 	}
-	if code := manager.do("DELETE", "/api/v1/users/"+users.Items[0].ID, nil, nil); code != 403 {
-		t.Fatalf("manager must not delete users: %d", code)
-	}
-	if code := manager.do("PATCH", "/api/v1/settings", map[string]any{"readOnly": false}, nil); code != 403 {
-		t.Fatalf("manager must not change settings: %d", code)
+	if code := setter.do("PATCH", "/api/v1/settings", map[string]any{"readOnly": false}, nil); code != 403 {
+		t.Fatalf("setter cannot change settings: %d", code)
 	}
 	if code := student.do("GET", "/api/v1/questions", nil, nil); code != 403 {
 		t.Fatalf("student must not see questions: %d", code)
@@ -276,12 +557,12 @@ func TestEndToEnd(t *testing.T) {
 	if code := setter.do("POST", "/api/v1/papers", gen, &errBody); code != 422 || errBody["error"]["code"] != "insufficient_questions" {
 		t.Fatalf("shortfall expected: %d %v", code, errBody)
 	}
-	// other setters cannot see it; managers can
+	// Other setters cannot see it; administrators can.
 	other := e.userClient(admin, "setter2@example.test", "setter")
 	if code := other.do("GET", "/api/v1/papers/"+paper.ID, nil, nil); code != 404 {
 		t.Fatalf("other setter must not see paper: %d", code)
 	}
-	manager.must("GET", "/api/v1/papers/"+paper.ID, nil, nil)
+	admin.must("GET", "/api/v1/papers/"+paper.ID, nil, nil)
 
 	// render model: question paper hides answers; key shows them; numbering matches
 	var qp, key service.RenderModel
@@ -396,14 +677,177 @@ func TestEndToEnd(t *testing.T) {
 
 	// ----- audit, settings, health -----
 	var audit service.Page[service.AuditView]
-	manager.must("GET", "/api/v1/audit-logs?action=rooms.", nil, &audit)
+	admin.must("GET", "/api/v1/audit-logs?action=rooms.", nil, &audit)
 	if len(audit.Items) < 3 {
 		t.Fatal("audit log should record room actions")
 	}
 	var health service.Health
 	e.client().must("GET", "/api/v1/health", nil, &health)
-	if health.SchemaVersion != 2 || health.PasswordHashing {
+	if health.SchemaVersion != config.MinSchemaVersion || health.PasswordHashing {
 		t.Fatalf("health %+v", health)
+	}
+}
+
+func TestLegacyManagerAndQuestionMigration(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	full := filepath.Join("..", "..", "..", "..", "db", "migrations")
+	for _, name := range []string{"0001_initial_schema.sql", "0002_reference_settings.sql", "0003_remove_test_data.sql"} {
+		body, err := os.ReadFile(filepath.Join(full, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	raw.SetMaxOpenConns(1)
+	db := store.Open(raw, false)
+	if _, err := store.Migrate(ctx, db, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Batch(ctx,
+		store.S(`INSERT INTO users(id,email,full_name,password_hash,password_scheme,role,created_at,updated_at,token_version)
+			VALUES ('owner','legacy@example.test','Previous Manager','test','plain','manager','a','a',3)`),
+		store.S(`INSERT INTO refresh_tokens(id,user_id,family_id,token_hash,issued_at,expires_at) VALUES ('r','owner','f','hash','a','b')`),
+		store.S(`INSERT INTO subjects(id,name,created_at,updated_at) VALUES ('s','History','a','a')`),
+		store.S(`INSERT INTO topics(id,subject_id,name,created_at,updated_at) VALUES ('t','s','Empires','a','a')`),
+		store.S(`INSERT INTO questions(id,type,stem,marks,difficulty,subject_id,topic_id,content_hash,created_at,updated_at,created_by,updated_by)
+			VALUES ('q','descriptive','Explain an empire',5,2,'s','t','hash','a','a','owner','owner')`),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Migrate(ctx, db, full); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.One(ctx, `SELECT u.role, u.token_version, r.revoke_reason, q.negative_mark
+		FROM users u JOIN refresh_tokens r ON r.user_id = u.id AND r.revoked_at IS NOT NULL
+		JOIN questions q ON q.created_by = u.id
+		JOIN question_subjects s ON s.question_id = q.id AND s.subject_id = 's'
+		JOIN question_topics t ON t.question_id = q.id AND t.topic_id = 't'
+		WHERE u.id = 'owner' AND q.id = 'q'`)
+	if err != nil || got == nil || got.Str("role") != "setter" || got.Int("token_version") != 4 ||
+		got.Str("revoke_reason") != "role_changed" || got.Float("negative_mark") != 0 {
+		t.Fatalf("migration did not preserve ownership and taxonomy or retire credentials: row=%v, err=%v", got, err)
+	}
+}
+
+func TestClassificationsAndDeductionSnapshots(t *testing.T) {
+	e := setup(t)
+	staff := e.adminClient()
+	var batch service.CreateImportResult
+	staff.must("POST", "/api/v1/imports", map[string]any{"fileName": "multi.xlsx", "fileSha256": strings.Repeat("b", 64), "totalRows": 1}, &batch)
+	row := mcq(1, 2, "Empires")
+	row["subject"] = "History; Literature"
+	row["topic"], row["tags"], row["negativeMark"] = "History > Empires; Literature > Poetry", "essay; archive", "0.75"
+	chunk := map[string]any{"mcq": []map[string]any{row}, "final": true}
+	staff.must("POST", "/api/v1/imports/"+batch.Batch.ID+"/rows", chunk, nil)
+	staff.must("POST", "/api/v1/imports/"+batch.Batch.ID+"/commit", chunk, nil)
+
+	var taxonomy service.Taxonomy
+	staff.must("GET", "/api/v1/taxonomy", nil, &taxonomy)
+	var literatureID, poetryID string
+	for _, s := range taxonomy.Subjects {
+		if s.Name == "Literature" && s.Count == 1 {
+			literatureID = s.ID
+		}
+	}
+	for _, topic := range taxonomy.Topics {
+		if topic.Name == "Poetry" && topic.Count == 1 {
+			poetryID = topic.ID
+		}
+	}
+	if literatureID == "" || poetryID == "" {
+		t.Fatal("secondary classifications were not counted")
+	}
+	var list service.Page[service.QuestionView]
+	staff.must("GET", "/api/v1/questions?subject="+literatureID+"&topic="+poetryID, nil, &list)
+	if len(list.Items) != 1 || len(list.Items[0].Subjects) != 2 || len(list.Items[0].Topics) != 2 || len(list.Items[0].Tags) != 2 || list.Items[0].NegativeMark != 0.75 {
+		t.Fatalf("multi-value import not preserved: %+v", list.Items)
+	}
+	imported := list.Items[0]
+	var desc service.QuestionView
+	staff.must("POST", "/api/v1/questions", map[string]any{"type": "descriptive", "stem": "Explain a shared idea", "modelAnswer": "A model answer",
+		"difficulty": 2, "topic": "> Ideas; > Examples"}, &desc)
+	staff.must("GET", "/api/v1/questions?subject="+literatureID+",other", nil, &list)
+	if len(list.Items) != 2 || len(desc.Topics) != 2 || desc.NegativeMark != 0 {
+		t.Fatalf("Other must include questions with no subjects even if they have topics: %+v", list.Items)
+	}
+	var availability service.Availability
+	staff.must("POST", "/api/v1/questions/availability", map[string]any{"filters": map[string]any{"includeTopicIds": []string{poetryID}}}, &availability)
+	if availability.MCQ[1] != 1 || availability.Descriptive[1] != 0 {
+		t.Fatalf("generation did not use secondary topic: %+v", availability)
+	}
+
+	var templates []service.TemplateView
+	staff.must("GET", "/api/v1/templates", nil, &templates)
+	gen := map[string]any{"selectionMode": "manual", "pinnedQuestionIds": []string{imported.ID, desc.ID},
+		"details": map[string]string{"title": "Mixed classification exam"}, "templateId": templates[0].ID}
+	var paper, zeroPaper service.PaperView
+	staff.must("POST", "/api/v1/papers", gen, &paper)
+	gen["negativeMarkOverride"] = 0
+	staff.must("POST", "/api/v1/papers", gen, &zeroPaper)
+	if paper.Items[0].NegativeMark != 0.75 || paper.Items[1].NegativeMark != 0 || zeroPaper.Items[0].NegativeMark != 0 {
+		t.Fatalf("bad deductions in generated papers: %+v %+v", paper.Items, zeroPaper.Items)
+	}
+	staff.must("PATCH", "/api/v1/questions/"+imported.ID, map[string]any{"partial": true, "negativeMark": 0.5}, nil)
+	staff.must("POST", "/api/v1/questions/"+imported.ID+"/versions/1/restore", nil, &imported)
+	if len(imported.Subjects) != 2 || len(imported.Topics) != 2 || imported.NegativeMark != 0.75 {
+		t.Fatalf("version restore lost classifications or deduction: %+v", imported)
+	}
+	staff.must("PATCH", "/api/v1/questions/"+imported.ID, map[string]any{"partial": true, "negativeMark": 0.5}, nil)
+	staff.must("POST", "/api/v1/papers/"+paper.ID+"/keep", nil, nil)
+
+	for _, tc := range []struct {
+		name     string
+		override any
+		want     float64
+	}{{"paper deduction", nil, 0.75}, {"explicit zero", 0, 0}, {"session override", 0.25, 0.25}} {
+		t.Run(tc.name, func(t *testing.T) {
+			sub := *e
+			sub.t = t
+			staff := *staff
+			staff.e = &sub
+			var room service.RoomView
+			staff.must("POST", "/api/v1/rooms", map[string]any{"paperId": paper.ID, "negativeMark": tc.override,
+				"durationMinutes": 20, "resultsVisibility": "immediate", "showCorrectAnswers": true}, &room)
+			staff.must("POST", "/api/v1/rooms/"+room.ID+"/open", nil, &room)
+			guest := sub.client()
+			var joined service.JoinResult
+			guest.must("POST", "/api/v1/join/"+room.Code, map[string]string{"guestName": "Test guest"}, &joined)
+			url := "/api/v1/attempts/" + joined.AttemptID
+			var att service.AttemptView
+			guest.must("GET", url, nil, &att)
+			answers := map[string]any{}
+			for _, q := range att.Questions {
+				if q.Section == "mcq" {
+					if q.NegativeMark != tc.want {
+						t.Fatalf("player deduction = %v, want %v", q.NegativeMark, tc.want)
+					}
+					answers[q.ItemID] = map[string]any{"sel": []int{0}} // mcq(1, ...) marks option 2 correct.
+				}
+			}
+			guest.must("PATCH", url+"/answers", map[string]any{"answers": answers}, nil)
+			guest.must("POST", url+"/submit", nil, nil)
+			guest.must("GET", url, nil, &att)
+			if att.Result == nil || att.Result.TotalScore != 0 {
+				t.Fatalf("total must not go below 0: %+v", att.Result)
+			}
+			for _, q := range att.Result.Questions {
+				want := 0.0
+				if _, ok := answers[q.ItemID]; ok {
+					want = -tc.want
+				}
+				if q.Awarded != want {
+					t.Fatalf("item score = %v, want %v", q.Awarded, want)
+				}
+			}
+		})
 	}
 }
 
@@ -417,7 +861,15 @@ func TestAuthFlows(t *testing.T) {
 	}
 	token := lastToken(t, e, "ravi@example.test", "/verify-email")
 	c.must("POST", "/api/v1/auth/verify-email", map[string]string{"token": token}, nil)
-	c.login("ravi@example.test", "Kaveri#77")
+	login := map[string]string{"email": "ravi@example.test", "password": "Kaveri#77", "role": "admin"}
+	if code := c.do("POST", "/api/v1/auth/login", login, &body); code != 403 || body["error"]["code"] != "login_role_mismatch" {
+		t.Fatalf("mismatched login role: %d %v", code, body)
+	}
+	if code := c.do("GET", "/api/v1/me", nil, nil); code != 401 {
+		t.Fatalf("role mismatch created a session: %d", code)
+	}
+	login["role"] = "student"
+	c.must("POST", "/api/v1/auth/login", login, nil)
 	var me service.UserView
 	c.must("GET", "/api/v1/me", nil, &me)
 	if me.Role != "student" || !me.EmailVerified {

@@ -1,6 +1,7 @@
 // Small inline icon set (stroke icons, 24x24 viewBox) so no icon font or library is needed.
 const paths: Record<string, string> = {
   home: "M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z",
+  flag: "M5 22V3m0 1c5-5 9 5 15 0v11c-6 5-10-5-15 0",
   bank: "M4 6h16M4 12h16M4 18h10",
   upload: "M12 16V4m0 0l-4 4m4-4l4 4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3",
   paper: "M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6",

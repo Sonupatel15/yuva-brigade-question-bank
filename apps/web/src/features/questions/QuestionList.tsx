@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { Icon } from "../../components/icons";
-import { Badge, Button, Dialog, Difficulty, Empty, ErrorState, LoadMore, Loading, PageHead, Tabs, TextField, useUi } from "../../components/ui";
-import { del, errorMessage, get, patch, post, qs } from "../../lib/api";
+import { Badge, Button, Dialog, Difficulty, Empty, ErrorState, Loading, PageHead, Pagination, Tabs, TextField, useUi } from "../../components/ui";
+import { del, errorMessage, post } from "../../lib/api";
 import { fmtMarks } from "../../lib/format";
-import { useDebounced } from "../../lib/hooks";
+import { useCursorPage, useDebounced } from "../../lib/hooks";
 import { Link, setQuery, useLocation } from "../../lib/router";
 import { refreshTaxonomy } from "../../lib/taxonomy";
-import type { Page, Question } from "../../lib/types";
+import type { Question } from "../../lib/types";
 import { emptyFilter, filterQuery, QuestionFilters, type QFilter } from "./filters";
 
 export function QuestionStem({ q }: { q: Question }): JSX.Element {
@@ -18,14 +18,6 @@ export function QuestionStem({ q }: { q: Question }): JSX.Element {
       <div className="row" style={{ gap: 6, marginTop: 4 }}>
         {q.type === "mcq_multi" ? <Badge tone="blue">multiple answers</Badge> : null}
         {q.status === "draft" ? <Badge tone="amber">draft</Badge> : null}
-        {q.untagged ? <Badge tone="gray">Untagged (Others)</Badge> : null}
-        {q.subjectName ? <Badge>{q.subjectName}</Badge> : null}
-        {q.topicName ? <Badge tone="gray">{q.topicName}</Badge> : null}
-        {q.tags.slice(0, 4).map((t) => (
-          <Badge key={t.id} tone="gray">
-            #{t.name}
-          </Badge>
-        ))}
       </div>
     </div>
   );
@@ -36,61 +28,35 @@ type BulkAction = "set_subject" | "set_topic" | "add_tags" | "remove_tags" | "se
 export function QuestionList(): JSX.Element {
   const { query } = useLocation();
   const tab = query.get("type") === "descriptive" ? "descriptive" : "mcq";
-  const [filter, setFilter] = useState<QFilter>({ ...emptyFilter, untagged: query.get("untagged") === "1" });
+  const [filter, setFilter] = useState<QFilter>(query.get("untagged") === "1"
+    ? { ...emptyFilter, subject: ["other"], topic: ["other"], tag: ["other"] } : emptyFilter);
   const debounced = useDebounced(filter, 300);
-  const [page, setPage] = useState<Page<Question> | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulk, setBulk] = useState<BulkAction | null>(null);
   const { toast, confirm } = useUi();
 
-  const path = `/questions${qs({ type: tab, ...filterQuery(debounced), limit: 50 })}`;
-  const load = useCallback(() => {
-    setError(null);
-    get<Page<Question>>(path)
-      .then((p) => {
-        setPage(p);
-        setSelected(new Set());
-      })
-      .catch(setError);
-  }, [path]);
-  useEffect(load, [load]);
-
-  const more = async (): Promise<void> => {
-    if (!page?.nextCursor) return;
-    setLoadingMore(true);
-    try {
-      const next = await get<Page<Question>>(`/questions${qs({ type: tab, ...filterQuery(debounced), limit: 50, cursor: page.nextCursor })}`);
-      setPage({ ...next, items: [...page.items, ...next.items], total: page.total });
-    } finally {
-      setLoadingMore(false);
-    }
+  const { data: page, error, loading, reload, controls } = useCursorPage<Question>("/questions", { type: tab, ...filterQuery(debounced), limit: 25 });
+  const clearSelection = (): void => setSelected(new Set());
+  const load = (): void => {
+    clearSelection();
+    reload();
   };
   const remove = async (q: Question): Promise<void> => {
     const ok = await confirm({ title: "Delete question?", message: "The question moves to the recycle bin. Papers that already use it are not changed.", confirmLabel: "Delete", danger: true });
     if (!ok) return;
     try {
       await del(`/questions/${q.id}`);
+      void refreshTaxonomy();
       load();
       toast("Question deleted", {
         action: {
           label: "Undo",
-          run: () => void post(`/questions/${q.id}/restore`).then(load).catch((e: unknown) => toast(errorMessage(e), { tone: "error" })),
+          run: () => void post(`/questions/${q.id}/restore`).then(() => { void refreshTaxonomy(); load(); }).catch((e: unknown) => toast(errorMessage(e), { tone: "error" })),
         },
         ms: 10000,
       });
     } catch (e) {
       toast(errorMessage(e), { tone: "error" });
-    }
-  };
-  const quick = async (q: Question, p: Partial<{ difficulty: number; marks: number }>): Promise<void> => {
-    try {
-      const updated = await patch<Question>(`/questions/${q.id}`, { ...p, partial: true, version: q.version });
-      setPage((cur) => (cur ? { ...cur, items: cur.items.map((x) => (x.id === q.id ? updated : x)) } : cur));
-    } catch (e) {
-      toast(errorMessage(e), { tone: "error" });
-      load();
     }
   };
   const allSelected = !!page?.items.length && page.items.every((q) => selected.has(q.id));
@@ -118,9 +84,10 @@ export function QuestionList(): JSX.Element {
           </>
         }
       />
-      <Tabs value={tab} onChange={(v) => setQuery({ type: v === "mcq" ? undefined : v })}
+      <Tabs value={tab} onChange={(v) => { clearSelection(); setQuery({ type: v === "mcq" ? undefined : v }); }}
         tabs={[{ value: "mcq", label: "MCQ" }, { value: "descriptive", label: "Descriptive" }]} />
-      <QuestionFilters value={filter} onChange={setFilter} />
+      <QuestionFilters value={filter} onChange={(f) => { clearSelection(); setFilter(f); }} />
+      <Pagination {...controls} previous={() => { clearSelection(); controls.previous(); }} next={() => { clearSelection(); controls.next(); }} />
       {selected.size > 0 ? (
         <div className="bulkbar" role="region" aria-label="Bulk actions">
           <strong>{selected.size} selected</strong>
@@ -135,7 +102,7 @@ export function QuestionList(): JSX.Element {
         </div>
       ) : null}
       {error ? <ErrorState error={error} onRetry={load} /> : null}
-      {!page && !error ? <Loading /> : null}
+      {loading ? <Loading /> : null}
       {page ? (
         page.items.length === 0 ? (
           <div className="card">
@@ -145,13 +112,13 @@ export function QuestionList(): JSX.Element {
           </div>
         ) : (
           <>
-            <p className="small muted">{page.total ?? page.items.length} question(s)</p>
+            <p className="small muted">{page.items.length} on this page{page.total !== undefined ? ` · ${page.total} matching` : ""}</p>
             <div className="table-wrap">
               <table className="rtable">
                 <thead>
                   <tr>
                     <th style={{ width: 40 }}>
-                      <input type="checkbox" aria-label="Select all" checked={allSelected}
+                      <input type="checkbox" aria-label="Select all on this page" checked={allSelected}
                         onChange={(e) => setSelected(e.target.checked ? new Set(page.items.map((q) => q.id)) : new Set())} />
                     </th>
                     <th>Question</th>
@@ -171,39 +138,26 @@ export function QuestionList(): JSX.Element {
                         <QuestionStem q={q} />
                       </td>
                       <td data-label="Difficulty">
-                        <select aria-label="Difficulty" value={q.difficulty} onChange={(e) => void quick(q, { difficulty: Number(e.target.value) })} style={{ width: 70, minHeight: 36 }}>
-                          {[1, 2, 3, 4, 5].map((n) => (
-                            <option key={n} value={n}>
-                              {n}
-                            </option>
-                          ))}
-                        </select>{" "}
                         <Difficulty value={q.difficulty} />
                       </td>
                       <td data-label="Marks">
-                        <input aria-label="Marks" type="number" min={0.25} step={0.25} defaultValue={q.marks} style={{ width: 80, minHeight: 36 }}
-                          onBlur={(e) => {
-                            const v = Number(e.target.value);
-                            if (v > 0 && v !== q.marks) void quick(q, { marks: v });
-                          }} />
+                        {fmtMarks(q.marks)}
                       </td>
                       <td data-label="Used">{q.usageCount}</td>
                       <td className="actions" data-label="">
                         <Link className="btn sm ghost" to={`/questions/${q.id}`} aria-label="View">
-                          <Icon name="eye" size={18} />
+                          <Icon name="eye" size={18} /> View
                         </Link>
                         <Link className="btn sm ghost" to={`/questions/${q.id}/edit`} aria-label="Edit">
-                          <Icon name="edit" size={18} />
+                          <Icon name="edit" size={18} /> Edit
                         </Link>
-                        <Button size="sm" variant="ghost" iconOnly icon="trash" aria-label="Delete" onClick={() => void remove(q)} />
+                        <Button size="sm" variant="danger" icon="trash" onClick={() => void remove(q)}>Delete</Button>
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-            <LoadMore next={page.nextCursor} onMore={() => void more()} busy={loadingMore} />
-            <p className="small muted" style={{ marginTop: 8 }}>{fmtMarks(page.items.reduce((s, q) => s + q.marks, 0))} marks on this page</p>
           </>
         )
       ) : null}

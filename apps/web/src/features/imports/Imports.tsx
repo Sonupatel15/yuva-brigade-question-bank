@@ -1,16 +1,17 @@
 import { useMemo, useRef, useState, type DragEvent } from "react";
 import { Icon } from "../../components/icons";
-import { Badge, Button, Empty, ErrorState, Loading, PageHead, StatusBadge, Tabs, useUi } from "../../components/ui";
+import { Badge, Button, Empty, ErrorState, Loading, PageHead, Pagination, StatusBadge, Tabs, useUi } from "../../components/ui";
 import { errorMessage, get, post } from "../../lib/api";
 import { downloadBlob, fmtDateTime, sha256Hex } from "../../lib/format";
-import { useApi } from "../../lib/hooks";
+import { useApi, useCursorPage, useListPage } from "../../lib/hooks";
+import { languageOptions } from "../../lib/languages";
 import { Link, navigate } from "../../lib/router";
 import { refreshTaxonomy } from "../../lib/taxonomy";
-import type { ImportBatch, ImportRowResult, Page } from "../../lib/types";
+import type { ImportBatch, ImportRowResult } from "../../lib/types";
 import { writeXlsx } from "../../lib/xlsx";
 import { chunks, parseImportFile, type ParsedFile } from "./parse";
 
-type PreviewTab = "new" | "dups" | "conflicts" | "deleted" | "invalid";
+type PreviewTab = "new" | "dups" | "conflicts" | "deleted" | "invalid" | "language";
 
 const tabOf = (s: string): PreviewTab | "done" =>
   s === "new" ? "new" : s === "duplicate" || s === "duplicate_in_file" ? "dups" : s === "answer_conflict" ? "conflicts" : s === "deleted_match" ? "deleted" : s === "invalid" ? "invalid" : "done";
@@ -34,15 +35,21 @@ function describe(r: ImportRowResult): string {
   }
 }
 
+const displayLanguage = (r: ImportRowResult): string =>
+  `${languageOptions.find(({ value }) => value === r.language)?.label ?? ""}${r.detectedLanguage ? " (detected)" : ""}`;
+
 async function downloadReport(name: string, rows: ImportRowResult[]): Promise<void> {
-  const data = [["Sheet", "Row", "Sl No", "Status", "Message", "Question", "Existing question ID"],
-    ...rows.map((r) => [r.sheet === "mcq" ? "MCQ Questions" : "Descriptive Questions", r.row, r.slNo ?? "", r.status, describe(r), r.stem ?? "", r.existingId ?? r.questionId ?? ""])];
+  const data = [["Sheet", "Row", "Sl No", "Status", "Message", "Question", "Existing question ID", "Language", "Language review"],
+    ...rows.map((r) => [r.sheet === "mcq" ? "MCQ Questions" : "Descriptive Questions", r.row, r.slNo ?? "", r.status, describe(r), r.stem ?? "", r.existingId ?? r.questionId ?? "", displayLanguage(r), r.languageReview ?? ""])];
   downloadBlob(await writeXlsx([{ name: "Import report", rows: data }]), `${name.replace(/\.[^.]+$/, "")}_import_report.xlsx`);
 }
 
 function ResultsTable({ rows, onRestore }: { rows: ImportRowResult[]; onRestore?: (id: string) => void }): JSX.Element {
+  const page = useListPage(rows, 25);
   if (rows.length === 0) return <p className="muted">No rows in this tab.</p>;
   return (
+    <>
+    <Pagination {...page.controls} label="Import rows" />
     <div className="table-wrap">
       <table className="rtable">
         <thead>
@@ -54,13 +61,17 @@ function ResultsTable({ rows, onRestore }: { rows: ImportRowResult[]; onRestore?
           </tr>
         </thead>
         <tbody>
-          {rows.slice(0, 500).map((r) => (
+          {page.items.map((r) => (
             <tr key={`${r.sheet}-${r.row}`}>
               <td data-label="Sheet">{r.sheet === "mcq" ? "MCQ" : "Descriptive"}</td>
               <td data-label="Row" className="nowrap">
                 {r.slNo ? `Sl No ${r.slNo}` : `Row ${r.row}`}
               </td>
-              <td data-label="Question" className="stem">{r.stem || <span className="muted">(empty)</span>}</td>
+              <td data-label="Question" className="stem">
+                {r.stem || <span className="muted">(empty)</span>}
+                {r.language ? <div className="small muted">{displayLanguage(r)}</div> : null}
+                {r.languageReview ? <div className="small"><Badge tone="amber">Review language</Badge> {r.languageReview}</div> : null}
+              </td>
               <td data-label="Result">
                 <StatusBadge status={r.status} />
                 <div className="small">{describe(r)}</div>
@@ -79,8 +90,8 @@ function ResultsTable({ rows, onRestore }: { rows: ImportRowResult[]; onRestore?
           ))}
         </tbody>
       </table>
-      {rows.length > 500 ? <p className="small muted" style={{ padding: 8 }}>Showing the first 500 rows. Download the report for all rows.</p> : null}
     </div>
+    </>
   );
 }
 
@@ -96,15 +107,20 @@ export function ImportWizard(): JSX.Element {
   const [over, setOver] = useState(false);
   const [committed, setCommitted] = useState<ImportBatch | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const processing = useRef(false);
   const { toast } = useUi();
 
   const pick = async (f: File): Promise<void> => {
+    if (processing.current) return;
+    processing.current = true;
+    setProgress({ done: 0, total: 1, label: "Reading workbook" });
     setError("");
     setFile(f);
     setParsed(null);
     setResults([]);
     setBatch(null);
     setCommitted(null);
+    setPrevious([]);
     try {
       const p = await parseImportFile(f);
       if (p.mcq.length + p.descriptive.length === 0) throw new Error("No question rows were found in the file.");
@@ -118,6 +134,9 @@ export function ImportWizard(): JSX.Element {
       await validate(res.batch, p);
     } catch (e) {
       setError(errorMessage(e));
+    } finally {
+      processing.current = false;
+      setProgress(null);
     }
   };
   const validate = async (b: ImportBatch, p: ParsedFile): Promise<void> => {
@@ -133,7 +152,8 @@ export function ImportWizard(): JSX.Element {
     setTab(counts.new ? "new" : (Object.keys(counts)[0] as PreviewTab) ?? "new");
   };
   const commit = async (): Promise<void> => {
-    if (!batch || !parsed) return;
+    if (!batch || !parsed || processing.current) return;
+    processing.current = true;
     setError("");
     try {
       const list = chunks(parsed);
@@ -149,13 +169,16 @@ export function ImportWizard(): JSX.Element {
     } catch (e) {
       setProgress(null);
       setError(errorMessage(e));
+    } finally {
+      processing.current = false;
     }
   };
   const groups = useMemo(() => {
-    const g: Record<PreviewTab, ImportRowResult[]> = { new: [], dups: [], conflicts: [], deleted: [], invalid: [] };
+    const g: Record<PreviewTab, ImportRowResult[]> = { new: [], dups: [], conflicts: [], deleted: [], invalid: [], language: [] };
     results.forEach((r) => {
       const t = tabOf(r.status);
       if (t !== "done") g[t].push(r);
+      if (r.languageReview) g.language.push(r);
     });
     return g;
   }, [results]);
@@ -186,14 +209,17 @@ export function ImportWizard(): JSX.Element {
         </div>
       ) : (
         <>
-          <div className={`drop ${over ? "over" : ""}`} role="button" tabIndex={0} onClick={() => input.current?.click()}
-            onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && input.current?.click()}
+          <button type="button" className={`drop ${over ? "over" : ""}`} disabled={!!progress} onClick={() => input.current?.click()}
             onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={onDrop}>
             <Icon name="upload" size={36} />
-            <p style={{ margin: "8px 0 4px", fontWeight: 600 }}>{file ? file.name : "Drop an .xlsx or .csv file here, or select a file"}</p>
-            <p className="small muted" style={{ margin: 0 }}>Sheets "MCQ Questions" and "Descriptive Questions". Up to 5 MB and 5,000 rows. The file is read in your browser.</p>
-            <input ref={input} type="file" accept=".xlsx,.csv" hidden onChange={(e) => e.target.files?.[0] && void pick(e.target.files[0])} />
-          </div>
+            <span className="drop-title">{file ? `${file.name} - choose another or revised file` : "Drop an .xlsx or .csv file here, or select a file"}</span>
+            <span className="small muted">Sheets "MCQ Questions" and "Descriptive Questions". Up to 5 MB and 5,000 rows. The file is read in your browser.</span>
+          </button>
+          <input ref={input} type="file" accept=".xlsx,.csv" hidden onChange={(e) => {
+            const selected = e.currentTarget.files?.[0];
+            e.currentTarget.value = "";
+            if (selected) void pick(selected);
+          }} />
           {parsed?.warnings.length ? <div className="alert info" style={{ marginTop: 12 }}>{parsed.warnings.join(" ")}</div> : null}
           {previous.length ? (
             <div className="alert warn" style={{ marginTop: 12 }}>
@@ -213,6 +239,11 @@ export function ImportWizard(): JSX.Element {
           ) : null}
           {results.length > 0 && !progress ? (
             <div style={{ marginTop: 16 }}>
+              {groups.invalid.length || groups.language.length ? (
+                <div className="alert warn">
+                  Check the flagged rows and upload a corrected file before adding questions. Invalid rows are skipped; unconfirmed languages are imported as Unspecified.
+                </div>
+              ) : null}
               <div className="grid cols-4" style={{ marginBottom: 16 }}>
                 <div className="stat"><div className="n">{results.length}</div><div className="l">Rows checked</div></div>
                 <div className="stat"><div className="n">{groups.new.length}</div><div className="l">New questions</div></div>
@@ -225,8 +256,9 @@ export function ImportWizard(): JSX.Element {
                 { value: "conflicts", label: "Answer conflicts", count: groups.conflicts.length },
                 { value: "deleted", label: "Matches deleted", count: groups.deleted.length },
                 { value: "invalid", label: "Invalid", count: groups.invalid.length },
+                { value: "language", label: "Language review", count: groups.language.length },
               ]} />
-              <ResultsTable rows={groups[tab]} onRestore={async (id) => {
+              <ResultsTable key={tab} rows={groups[tab]} onRestore={async (id) => {
                 try {
                   await post(`/questions/${id}/restore`);
                   toast("Question restored from the recycle bin");
@@ -249,13 +281,14 @@ export function ImportWizard(): JSX.Element {
 }
 
 export function ImportList(): JSX.Element {
-  const list = useApi<Page<ImportBatch>>("/imports?limit=100");
+  const list = useCursorPage<ImportBatch>("/imports", { limit: 25 });
   return (
     <>
       <PageHead title="Excel imports" actions={<>
         <a className="btn" href="/templates/question_bank_template.xlsx" download><Icon name="download" size={18} /> Template</a>
         <Link className="btn primary" to="/imports/new"><Icon name="upload" size={18} /> New import</Link>
       </>} />
+      <Pagination {...list.controls} />
       {list.error ? <ErrorState error={list.error} onRetry={list.reload} /> : null}
       {list.loading && !list.data ? <Loading /> : null}
       {list.data?.items.length === 0 ? <div className="card"><Empty icon="upload" title="No imports yet"><p>Download the template, fill it in and upload it.</p></Empty></div> : null}

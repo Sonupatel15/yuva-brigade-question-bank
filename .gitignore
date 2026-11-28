@@ -14,5 +14,8 @@ config/setup-status.json
 .wrangler/
 *.key
 coverage/
+*.tsbuildinfo
+__pycache__/
+*.pyc
 playwright-report/
 test-results/

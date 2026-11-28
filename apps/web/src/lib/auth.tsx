@@ -50,7 +50,7 @@ export function AuthProvider({ children }: { children: ReactNode }): JSX.Element
       await post(everywhere ? "/auth/logout-all" : "/auth/logout");
     } finally {
       setUser(null);
-      navigate("/login", { replace: true });
+      navigate("/", { replace: true });
     }
   }, []);
 

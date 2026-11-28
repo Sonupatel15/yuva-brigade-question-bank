@@ -22,7 +22,7 @@ type UserFilter struct {
 	Limit   int
 }
 
-// ListUsers lists users. Managers see setters and students only.
+// ListUsers lists users.
 func (s *Service) ListUsers(ctx context.Context, a *Actor, f UserFilter) (Page[UserView], error) {
 	where := []string{"deleted_at IS NULL"}
 	if f.Deleted {
@@ -32,9 +32,6 @@ func (s *Service) ListUsers(ctx context.Context, a *Actor, f UserFilter) (Page[U
 		where = []string{"deleted_at IS NOT NULL"}
 	}
 	var args []any
-	if a.Role == domain.RoleManager {
-		where = append(where, "role IN ('setter','student')")
-	}
 	if f.Role != "" {
 		where, args = append(where, "role = ?"), append(args, f.Role)
 	}
@@ -64,17 +61,17 @@ func (s *Service) ListUsers(ctx context.Context, a *Actor, f UserFilter) (Page[U
 	return p, nil
 }
 
-// CreateUserInput creates a user. With SendInvite (default) the user sets a password via email;
-// with TempPassword the account is pending until the password is changed at first login.
+// CreateUserInput creates an active account with TempPassword, or a pending email invitation without it.
 type CreateUserInput struct {
-	Email        string `json:"email"`
-	FullName     string `json:"fullName"`
-	Role         string `json:"role"`
-	RollNumber   string `json:"rollNumber"`
-	TempPassword string `json:"tempPassword"`
+	Email                string `json:"email"`
+	FullName             string `json:"fullName"`
+	Role                 string `json:"role"`
+	RollNumber           string `json:"rollNumber"`
+	TempPassword         string `json:"tempPassword"`
+	UseTemporaryPassword bool   `json:"useTemporaryPassword"`
 }
 
-// CreateUser implements user creation by admins and managers (spec 2.1, 9.7).
+// CreateUser implements user creation by admins.
 func (s *Service) CreateUser(ctx context.Context, a *Actor, in CreateUserInput) (UserView, error) {
 	stmts, view, err := s.createUserStmts(ctx, a, in)
 	if err != nil {
@@ -102,7 +99,7 @@ func (s *Service) createUserStmts(ctx context.Context, a *Actor, in CreateUserIn
 	if !domain.ValidRole(in.Role) {
 		fe = append(fe, domain.FieldError{Field: "role", Message: "Choose a role"})
 	}
-	if in.TempPassword != "" {
+	if in.UseTemporaryPassword || in.TempPassword != "" {
 		if msg := auth.CheckPolicy(in.TempPassword); msg != "" {
 			fe = append(fe, domain.FieldError{Field: "tempPassword", Message: msg})
 		}
@@ -121,22 +118,24 @@ func (s *Service) createUserStmts(ctx context.Context, a *Actor, in CreateUserIn
 	now := s.nowS()
 	id := platform.NewID()
 	password := in.TempPassword
+	status := "active"
 	mustChange := 1
 	if password == "" {
 		password = platform.RandomToken(24) // unusable until the invitation is accepted
+		status = "pending"
 		mustChange = 0
 	}
 	h, scheme := s.Passwords.Hash(password)
 	stmts := []store.Stmt{store.S(`INSERT INTO users(id, email, full_name, password_hash, password_scheme, role, status, roll_number,
-		must_change_password, created_at, created_by, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
-		id, email, strings.TrimSpace(in.FullName), h, scheme, in.Role, strPtr(in.RollNumber), mustChange, now, a.UserID, now, a.UserID)}
+		must_change_password, created_at, created_by, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, email, strings.TrimSpace(in.FullName), h, scheme, in.Role, status, strPtr(in.RollNumber), mustChange, now, a.UserID, now, a.UserID)}
 	if in.TempPassword == "" {
 		token := platform.RandomToken(32)
 		stmts = append(stmts, s.tokenStmt(id, "invite", token, 72*time.Hour),
 			s.Mail.Enqueue(email, "invite", map[string]string{"name": strings.TrimSpace(in.FullName), "token": token, "role": in.Role}))
 	}
 	stmts = append(stmts, s.audit(a, "users.create", "user", id, nil, map[string]string{"email": email, "role": in.Role}))
-	return stmts, UserView{ID: id, Email: email, FullName: strings.TrimSpace(in.FullName), Role: in.Role, Status: "pending",
+	return stmts, UserView{ID: id, Email: email, FullName: strings.TrimSpace(in.FullName), Role: in.Role, Status: status,
 		RollNumber: strPtr(in.RollNumber), MustChangePassword: mustChange == 1, CreatedAt: now}, nil
 }
 
@@ -154,6 +153,7 @@ func (s *Service) ImportUsers(ctx context.Context, a *Actor, rows []CreateUserIn
 	}
 	for i, r := range rows {
 		r.TempPassword = ""
+		r.UseTemporaryPassword = false
 		if _, err := s.CreateUser(ctx, a, r); err != nil {
 			msg := err.Error()
 			if de, ok := domain.AsError(err); ok {

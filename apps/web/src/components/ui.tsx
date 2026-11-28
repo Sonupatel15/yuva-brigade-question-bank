@@ -76,11 +76,11 @@ export function TextField(props: {
   );
 }
 
-export function SelectField<T extends string>(props: { label: string; value: T; onChange: (v: T) => void; options: Array<{ value: T; label: string }>; hint?: string; error?: string }): JSX.Element {
+export function SelectField<T extends string>(props: { label: string; value: T; onChange: (v: T) => void; options: Array<{ value: T; label: string }>; hint?: string; error?: string; disabled?: boolean }): JSX.Element {
   const id = useId();
   return (
     <Field label={props.label} hint={props.hint} error={props.error} htmlFor={id}>
-      <select id={id} value={props.value} onChange={(e) => props.onChange(e.target.value as T)}>
+      <select id={id} value={props.value} disabled={props.disabled} onChange={(e) => props.onChange(e.target.value as T)}>
         {props.options.map((o) => (
           <option key={o.value} value={o.value}>
             {o.label}
@@ -323,13 +323,24 @@ export function FormError({ error }: { error: unknown }): JSX.Element | null {
   );
 }
 
-export function LoadMore({ next, onMore, busy }: { next?: string; onMore: () => void; busy?: boolean }): JSX.Element | null {
-  if (!next) return null;
+export function Pagination({ number, hasNext, busy, previous, next, last, goTo, label = "Pagination" }: {
+  number: number; hasNext: boolean; busy?: boolean; previous: () => void; next: () => void; label?: string;
+  last?: number; goTo?: (page: number) => void;
+}): JSX.Element | null {
+  if (number === 1 && !hasNext) return null;
   return (
-    <div className="row" style={{ justifyContent: "center", marginTop: 12 }}>
-      <Button onClick={onMore} busy={busy}>
-        Load more
-      </Button>
-    </div>
+    <nav className="pagination" aria-label={label}>
+      <Button onClick={previous} disabled={number === 1 || busy}>Previous page</Button>
+      {last !== undefined && goTo ? (
+        <form className="row" onSubmit={(event) => {
+          event.preventDefault();
+          goTo(Number(new FormData(event.currentTarget).get("page")));
+        }}>
+          <label>Page <input key={number} name="page" type="number" defaultValue={number} min={1} max={last} step={1} required disabled={busy} /> of {last}</label>
+          <Button size="sm" type="submit" disabled={busy}>Go</Button>
+        </form>
+      ) : <span aria-live="polite">Page {number}</span>}
+      <Button onClick={next} disabled={!hasNext || busy}>Next page</Button>
+    </nav>
   );
 }

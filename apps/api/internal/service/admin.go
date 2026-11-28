@@ -376,8 +376,7 @@ func (s *Service) Daily(ctx context.Context) (JobReport, error) {
 		purgeBefore := ts(now.Add(-time.Duration(st.PurgeAfterDays) * 24 * time.Hour))
 		ids, err := s.DB.Query(ctx, `SELECT id FROM questions q WHERE q.deleted_at IS NOT NULL AND q.deleted_at < ?
 			AND NOT EXISTS (SELECT 1 FROM paper_items pi WHERE pi.question_id = q.id)
-			AND NOT EXISTS (SELECT 1 FROM test_mcq_questions t WHERE t.promoted_question_id = q.id)
-			AND NOT EXISTS (SELECT 1 FROM test_descriptive_questions t WHERE t.promoted_question_id = q.id) LIMIT 200`, purgeBefore)
+			LIMIT 200`, purgeBefore)
 		if err != nil {
 			return rep, err
 		}

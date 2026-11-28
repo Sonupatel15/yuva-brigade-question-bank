@@ -1,17 +1,18 @@
-import { useId } from "react";
-import { Button, Check, Field, SelectField, Segmented, TextField } from "../../components/ui";
+import { Button, SelectField, Segmented, TextField } from "../../components/ui";
 import { difficultyLabel } from "../../lib/format";
-import { useTaxonomy } from "../../lib/taxonomy";
+import { languageOptions } from "../../lib/languages";
 import type { Option, Question } from "../../lib/types";
 
 export interface QuestionDraft {
   type: "mcq" | "descriptive";
   stem: string;
+  language: string;
   options: Option[];
   modelAnswer: string;
   explanation: string;
   notes: string;
   marks: string;
+  negativeMark: string;
   difficulty: number;
   subject: string;
   topic: string;
@@ -25,6 +26,7 @@ export function emptyDraft(type: "mcq" | "descriptive" = "mcq"): QuestionDraft {
   return {
     type,
     stem: "",
+    language: "auto",
     options: [
       { text: "", correct: true },
       { text: "", correct: false },
@@ -35,6 +37,7 @@ export function emptyDraft(type: "mcq" | "descriptive" = "mcq"): QuestionDraft {
     explanation: "",
     notes: "",
     marks: type === "mcq" ? "1" : "5",
+    negativeMark: "0",
     difficulty: 3,
     subject: "",
     topic: "",
@@ -49,14 +52,16 @@ export function draftFromQuestion(q: Question): QuestionDraft {
   return {
     type: q.type === "descriptive" ? "descriptive" : "mcq",
     stem: q.stem,
+    language: q.language ?? "und",
     options: q.options ?? [],
     modelAnswer: q.modelAnswer ?? "",
     explanation: q.explanation ?? "",
     notes: q.notes ?? "",
     marks: String(q.marks),
+    negativeMark: String(q.negativeMark),
     difficulty: q.difficulty,
-    subject: q.subjectName ?? "",
-    topic: q.topicName ?? "",
+    subject: q.subjects.join("; "),
+    topic: q.topics.join("; "),
     tags: q.tags.map((t) => t.name).join("; "),
     status: q.status,
     scoringMode: q.scoringMode,
@@ -68,11 +73,13 @@ export function draftToPayload(d: QuestionDraft, version?: number): Record<strin
   return {
     type: d.type,
     stem: d.stem,
+    language: d.language,
     options: d.type === "mcq" ? d.options.filter((o) => o.text.trim() !== "") : undefined,
     modelAnswer: d.modelAnswer,
     explanation: d.explanation,
     notes: d.notes,
     marks: Number(d.marks) || 0,
+    negativeMark: d.type === "mcq" ? Number(d.negativeMark) : undefined,
     difficulty: d.difficulty,
     subject: d.subject,
     topic: d.topic,
@@ -94,8 +101,6 @@ interface Props {
 
 /** The MCQ/descriptive editor used by the bank and the paper editor (QB-04, ED-02). */
 export function QuestionForm({ value: d, onChange, errors = {}, allowTypeChange, compact }: Props): JSX.Element {
-  const tax = useTaxonomy();
-  const listId = useId();
   const set = (patch: Partial<QuestionDraft>): void => onChange({ ...d, ...patch });
   const setOpt = (i: number, patch: Partial<Option>): void => set({ options: d.options.map((o, k) => (k === i ? { ...o, ...patch } : o)) });
   const move = (i: number, dir: -1 | 1): void => {
@@ -111,11 +116,12 @@ export function QuestionForm({ value: d, onChange, errors = {}, allowTypeChange,
       {allowTypeChange ? (
         <div className="field">
           <span className="label">Question type</span>
-          <Segmented label="Question type" value={d.type} onChange={(t) => onChange({ ...emptyDraft(t), stem: d.stem })}
+          <Segmented label="Question type" value={d.type} onChange={(t) => onChange({ ...emptyDraft(t), stem: d.stem, language: d.language })}
             options={[{ value: "mcq", label: "Multiple choice" }, { value: "descriptive", label: "Descriptive" }]} />
         </div>
       ) : null}
       <TextField label="Question" multiline rows={compact ? 3 : 4} value={d.stem} onChange={(v) => set({ stem: v })} error={errors.stem} required />
+      <SelectField label="Language (optional)" value={d.language} onChange={(language) => set({ language })} options={[{ value: "auto", label: "Detect automatically" }, ...languageOptions]} error={errors.language} hint="Detects the language on save and leaves unclear results Unspecified. You can also choose a language yourself." />
       {d.type === "mcq" ? (
         <fieldset className="field" style={{ border: 0, padding: 0, margin: "0 0 16px" }}>
           <legend className="label" style={{ fontWeight: 600, marginBottom: 6 }}>
@@ -154,30 +160,24 @@ export function QuestionForm({ value: d, onChange, errors = {}, allowTypeChange,
         <SelectField label="Difficulty" value={String(d.difficulty)} onChange={(v) => set({ difficulty: Number(v) })} error={errors.difficulty}
           options={[1, 2, 3, 4, 5].map((n) => ({ value: String(n), label: `${n} - ${difficultyLabel[n]}` }))} />
         <TextField label="Marks" type="number" step="0.25" min={0.25} value={d.marks} onChange={(v) => set({ marks: v })} error={errors.marks} />
-        <SelectField label="Status" value={d.status} onChange={(v) => set({ status: v })}
-          options={[{ value: "active", label: "Active (used for papers)" }, { value: "draft", label: "Draft (excluded)" }]} />
+        {!compact && d.type === "mcq" ? <TextField label="Deduction per wrong answer" type="number" step="0.01" min={0} max={100}
+          value={d.negativeMark} onChange={(v) => set({ negativeMark: v })} error={errors.negativeMark} /> : null}
+        {!compact ? <SelectField label="Status" value={d.status} onChange={(v) => set({ status: v })}
+          options={[{ value: "active", label: "Active (used for papers)" }, { value: "draft", label: "Draft (excluded)" }]} /> : null}
       </div>
-      <div className="grid cols-3">
-        <Field label="Subject" htmlFor={`${listId}-s`} hint="Blank = Untagged (Others)">
-          <input id={`${listId}-s`} list={`${listId}-subjects`} value={d.subject} onChange={(e) => set({ subject: e.target.value })} />
-        </Field>
-        <Field label="Topic" htmlFor={`${listId}-t`}>
-          <input id={`${listId}-t`} list={`${listId}-topics`} value={d.topic} onChange={(e) => set({ topic: e.target.value })} />
-        </Field>
-        <Field label="Tags" htmlFor={`${listId}-g`} hint="Separate with semicolons">
-          <input id={`${listId}-g`} value={d.tags} onChange={(e) => set({ tags: e.target.value })} placeholder="savarkar; 1857" />
-        </Field>
-      </div>
-      <datalist id={`${listId}-subjects`}>{tax?.subjects.map((s) => <option key={s.id} value={s.name} />)}</datalist>
-      <datalist id={`${listId}-topics`}>{tax?.topics.map((s) => <option key={s.id} value={s.name} />)}</datalist>
-      {d.type === "mcq" ? (
-        <TextField label="Explanation (optional)" multiline rows={2} value={d.explanation} onChange={(v) => set({ explanation: v })} hint="Why the answer is correct; optional in the answer key and results." />
-      ) : null}
+      {!compact ? <fieldset className="stack question-classifications">
+        <legend>Classifications</legend>
+        <p className="small muted">Separate entries with semicolons. Use <strong>Subject &gt; Topic</strong> to link a topic to a subject, or <strong>&gt; Topic</strong> for a shared topic.</p>
+        <div className="grid cols-3">
+          <TextField label="Subjects" value={d.subject} onChange={(v) => set({ subject: v })} error={errors.subject} />
+          <TextField label="Topics" value={d.topic} onChange={(v) => set({ topic: v })} error={errors.topic} />
+          <TextField label="Tags" value={d.tags} onChange={(v) => set({ tags: v })} />
+        </div>
+      </fieldset> : null}
       <div className="grid cols-2">
-        <TextField label="Notes / comment (internal)" multiline rows={2} value={d.notes} onChange={(v) => set({ notes: v })} hint="Never printed on the question paper." />
-        {!compact ? <TextField label="Source (optional)" value={d.source} onChange={(v) => set({ source: v })} /> : <div />}
+        <TextField label="Explanation (optional)" multiline rows={2} value={d.explanation} onChange={(v) => set({ explanation: v })} />
+        <TextField label="Notes / comment (internal)" multiline rows={2} value={d.notes} onChange={(v) => set({ notes: v })} />
       </div>
-      {!compact ? <Check label="Show this question as a draft only" checked={d.status === "draft"} onChange={(v) => set({ status: v ? "draft" : "active" })} /> : null}
     </div>
   );
 }

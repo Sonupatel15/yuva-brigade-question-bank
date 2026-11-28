@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -21,7 +22,7 @@ var AppVersion = "1.2.0-dev"
 var Commit = "unknown"
 
 // MinSchemaVersion is the oldest schema this build can serve (spec 15.1).
-const MinSchemaVersion = 2
+const MinSchemaVersion = 8
 
 // Config is the full runtime configuration.
 type Config struct {
@@ -73,6 +74,11 @@ func Load(get func(string) string) (Config, error) {
 		MinSchemaVersion:        intOr(get("MIN_SCHEMA_VERSION"), MinSchemaVersion),
 	}
 	c.CookieSecure = boolOr(get("COOKIE_SECURE"), strings.HasPrefix(c.PublicOrigin, "https://"))
+	switch c.AppEnv {
+	case "local", "test", "staging", "production":
+	default:
+		return c, fmt.Errorf("APP_ENV must be local, test, staging, or production")
+	}
 	if c.PasswordScheme != "argon2id" && c.PasswordScheme != "pbkdf2_sha256" {
 		return c, fmt.Errorf("PASSWORD_SCHEME must be argon2id or pbkdf2_sha256, got %q", c.PasswordScheme)
 	}
@@ -84,6 +90,31 @@ func Load(get func(string) string) (Config, error) {
 
 // IsDeployed is true for staging and production.
 func (c Config) IsDeployed() bool { return c.AppEnv == "staging" || c.AppEnv == "production" }
+
+// ValidateServing checks production requirements without preventing maintenance commands.
+func (c Config) ValidateServing() error {
+	if c.AppEnv != "production" {
+		return nil
+	}
+	origin, err := url.Parse(c.PublicOrigin)
+	if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil ||
+		origin.Path != "" || origin.RawQuery != "" || origin.ForceQuery || strings.Contains(c.PublicOrigin, "#") {
+		return fmt.Errorf("PUBLIC_ORIGIN must be an HTTPS origin in production")
+	}
+	if !c.CookieSecure {
+		return fmt.Errorf("COOKIE_SECURE must not be disabled in production")
+	}
+	if !c.PasswordHashingEnabled {
+		return fmt.Errorf("PASSWORD_HASHING_ENABLED must be true in production")
+	}
+	if c.MailMode != "smtp" {
+		return fmt.Errorf("MAIL_MODE must be smtp in production")
+	}
+	if (c.TurnstileSiteKey == "") != (c.TurnstileSecret == "") || strings.HasPrefix(c.TurnstileSiteKey, "<") {
+		return fmt.Errorf("configure both Turnstile keys or leave both unset")
+	}
+	return nil
+}
 
 func def(v, d string) string {
 	if strings.TrimSpace(v) == "" {

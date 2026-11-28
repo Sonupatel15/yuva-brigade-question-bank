@@ -1,6 +1,41 @@
 package excel
 
-import "testing"
+import (
+	"testing"
+
+	"qpp/api/internal/domain"
+)
+
+func TestDetectLanguage(t *testing.T) {
+	tests := []struct {
+		name string
+		q    Question
+		want string
+	}{
+		{"English with a non-question opening", Question{Stem: "In the diagram, find the length of AC."}, "en"},
+		{"Hindi", Question{Stem: "भारत की राजधानी क्या है?"}, "hi"},
+		{"Marathi", Question{Stem: "भारताची राजधानी कोणती आहे?"}, "mr"},
+		{"Urdu", Question{Stem: "پاکستان کا دارالحکومت کیا ہے؟"}, "ur"},
+		{"Bengali", Question{Stem: "বাংলাদেশের রাজধানী কোথায়?"}, "bn"},
+		{"Assamese", Question{Stem: "অসমৰ ৰাজধানী ক’ত?"}, "und"},
+		{"Arabic", Question{Stem: "ما هي عاصمة مصر؟"}, "und"},
+		{"Shared script without cues", Question{Stem: "भारत"}, "und"},
+		{"Proper name", Question{Stem: "Paris?"}, "und"},
+		{"Kannada with an acronym", Question{Stem: "DNA ಎಂದರೇನು?"}, "kn"},
+		{"Mixed script even with an answer", Question{Stem: "WHAT IS ಇಲ್ಲಿ?", ModelAnswer: "The result is correct."}, "und"},
+		{"Neutral stem with an answer", Question{Stem: "2 + 2 = ?", ModelAnswer: "उत्तर चार है।"}, "hi"},
+		{"Neutral stem with matching options", Question{Stem: "2 + 2 = ?", Options: []domain.Option{{Text: "ನಾಲ್ಕು"}, {Text: "ಐದು"}}}, "kn"},
+		{"Neutral stem with conflicting options", Question{Stem: "2 + 2 = ?", Options: []domain.Option{{Text: "ನಾಲ್ಕು"}, {Text: "ஐந்து"}}}, "und"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, review := DetectLanguage(tt.q)
+			if got != tt.want || (review != "") != (tt.want == "und") {
+				t.Fatalf("DetectLanguage = (%q, %q); want %q and review only for und", got, review, tt.want)
+			}
+		})
+	}
+}
 
 func opts(a ...string) []string { return a }
 
@@ -36,7 +71,7 @@ func TestParseCorrectAnswer(t *testing.T) {
 
 func TestValidateMCQ(t *testing.T) {
 	q, errs := ValidateMCQ(MCQRow{Row: 2, SlNo: "8", Question: "Which two leaders were members of the Lal-Bal-Pal trio?",
-		Options: opts("Lala Lajpat Rai", "Gopal Krishna Gokhale", "Bipin Chandra Pal", "Dadabhai Naoroji"),
+		Options:       opts("Lala Lajpat Rai", "Gopal Krishna Gokhale", "Bipin Chandra Pal", "Dadabhai Naoroji"),
 		CorrectAnswer: "1,3", Difficulty: "2", Marks: ""})
 	if len(errs) > 0 || q.Type != "mcq_multi" || q.Marks != 1 || q.Difficulty != 2 {
 		t.Fatalf("unexpected %+v %v", q, errs)

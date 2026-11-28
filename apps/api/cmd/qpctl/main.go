@@ -1,4 +1,4 @@
-// Command qpctl is the operations CLI: setup, keys, migrations, bootstrap, seed, test data,
+// Command qpctl is the operations CLI: setup, keys, migrations, bootstrap, seed,
 // password migration, email test, health checks (doctor), export/import and jobs.
 // Secrets are always read from files or the environment, never from command-line arguments.
 package main
@@ -37,7 +37,6 @@ Usage (run from apps/api):
   qpctl migrate --env local                 apply db/migrations to the local SQLite database
   qpctl bootstrap-admin --env ENV           create the first admin from ADMIN_EMAIL/ADMIN_DEFAULT_PASSWORD
   qpctl seed --env local [--file F]         create development users from config/seed.local.json
-  qpctl test-data reset --env ENV           reload the sample rows into the test tables
   qpctl passwords migrate --env ENV         hash all plain passwords (PASSWORD_HASHING_ENABLED=true first)
   qpctl mail test --env ENV --to ADDRESS    queue and send a test email
   qpctl doctor --env ENV                    check configuration and write config/setup-status.json
@@ -45,8 +44,8 @@ Usage (run from apps/api):
   qpctl export --env ENV --out DIR          export every table as JSON Lines with a manifest
   qpctl import --target sqlite:FILE --in DIR load an export into another database
 
-ENV is local, staging or production. Remote environments (staging, production) are reached
-through "npx wrangler d1 execute --remote"; their non-secret values and the bootstrap password
+ENV is local, staging, production or workers-dev. Remote environments are reached
+through "wrangler d1 execute --remote"; their non-secret values and the bootstrap password
 are read from apps/api/.<env>.vars (git-ignored), never from the command line.
 `
 
@@ -62,12 +61,12 @@ func main() {
 	cmd := os.Args[1]
 	args := os.Args[2:]
 	sub := ""
-	if (cmd == "setup" || cmd == "keys" || cmd == "test-data" || cmd == "passwords" || cmd == "mail" || cmd == "jobs") && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+	if (cmd == "setup" || cmd == "keys" || cmd == "passwords" || cmd == "mail" || cmd == "jobs") && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		sub, args = args[0], args[1:]
 	}
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	var o opts
-	fs.StringVar(&o.env, "env", "local", "local | staging | production")
+	fs.StringVar(&o.env, "env", "local", "local | staging | production | workers-dev")
 	fs.StringVar(&o.envFile, "env-file", "", "KEY=value file (default .dev.vars for local, .<env>.vars otherwise)")
 	fs.StringVar(&o.file, "file", "../../config/seed.local.json", "seed file")
 	fs.StringVar(&o.to, "to", "", "email address")
@@ -75,7 +74,7 @@ func main() {
 	fs.StringVar(&o.in, "in", "", "input directory")
 	fs.StringVar(&o.target, "target", "", "target database URL")
 	fs.StringVar(&o.write, "write", "", "file to write the key into (KEY=value)")
-	fs.StringVar(&o.database, "database", "", "D1 database name (default qp-staging / qp-prod)")
+	fs.StringVar(&o.database, "database", "", "D1 database name (default qp-staging / qp-prod / qp-workers-dev)")
 	fs.StringVar(&o.migrations, "migrations", "../../db/migrations", "migrations directory")
 	_ = fs.Parse(args)
 	if o.envFile == "" {
@@ -104,11 +103,10 @@ func run(cmd, sub string, o opts) error {
 	}
 	defer db.Close()
 	s := b.Service
-	system := &service.Actor{Role: "admin", UserID: ""}
 	switch cmd + " " + sub {
 	case "migrate ":
 		if o.env != "local" {
-			return fmt.Errorf("remote databases are migrated with: npx wrangler d1 migrations apply %s --remote --env %s", dbName(o), o.env)
+			return fmt.Errorf("remote databases are migrated with: wrangler d1 migrations apply %s --remote --env %s", dbName(o), o.env)
 		}
 		applied, err := store.Migrate(ctx, s.DB, o.migrations)
 		for _, a := range applied {
@@ -139,27 +137,15 @@ func run(cmd, sub string, o opts) error {
 			}
 			users = wrapped.Users
 		}
+		for i := range users {
+			if users[i].Role == "manager" {
+				users[i].Role = "setter"
+			}
+		}
 		out, err := s.Seed(ctx, users)
 		for _, l := range out {
 			fmt.Println(l)
 		}
-		if err == nil {
-			admin, _ := s.DB.One(ctx, "SELECT id FROM users WHERE role = 'admin' LIMIT 1")
-			if admin != nil {
-				system.UserID = admin.Str("id")
-			}
-			res, err := s.ResetTestData(ctx, system)
-			fmt.Println("test tables loaded:", res)
-			return err
-		}
-		return err
-	case "test-data reset":
-		admin, _ := s.DB.One(ctx, "SELECT id FROM users WHERE role = 'admin' AND deleted_at IS NULL LIMIT 1")
-		if admin != nil {
-			system.UserID = admin.Str("id")
-		}
-		res, err := s.ResetTestData(ctx, system)
-		fmt.Println("test tables loaded:", res)
 		return err
 	case "passwords migrate":
 		n, err := s.MigratePasswords(ctx)
@@ -172,18 +158,14 @@ func run(cmd, sub string, o opts) error {
 		if err := s.Mail.SyncSenders(ctx); err != nil {
 			return err
 		}
-		if err := s.DB.Batch(ctx, s.Mail.Enqueue(o.to, "test", map[string]string{})); err != nil {
+		if err := s.Mail.SendTest(ctx, o.to); err != nil {
 			return err
 		}
-		n, err := s.Mail.ProcessDue(ctx, 5)
-		if err != nil {
-			return err
+		if s.Mail.Mock {
+			fmt.Println("mock test passed; no email was delivered")
+		} else {
+			fmt.Println("SMTP accepted the test email; confirm receipt in the target mailbox")
 		}
-		if n == 0 {
-			r, _ := s.DB.One(ctx, "SELECT last_error FROM mail_outbox WHERE to_email = ? ORDER BY created_at DESC LIMIT 1", strings.ToLower(o.to))
-			return fmt.Errorf("email not sent yet: %s (it stays queued and is retried)", r.Str("last_error"))
-		}
-		fmt.Println("test email sent to", o.to, "(mail mode:", s.Cfg.MailMode+")")
 		return nil
 	case "doctor ":
 		return doctor(ctx, b, o)
@@ -216,9 +198,13 @@ func dbName(o opts) string {
 
 func open(ctx context.Context, o opts) (*app.Built, *sql.DB, error) {
 	get := devvars.Getter(o.envFile)
+	appEnv := o.env
+	if o.env == "workers-dev" {
+		appEnv = "production"
+	}
 	cfg, err := config.Load(func(k string) string {
 		if k == "APP_ENV" {
-			return o.env
+			return appEnv
 		}
 		return get(k)
 	})
@@ -412,8 +398,9 @@ func doctor(ctx context.Context, b *app.Built, o opts) error {
 // ---------- export / import (spec 16.1) ----------
 
 var tables = []string{"app_meta", "counters", "users", "refresh_tokens", "auth_tokens", "mail_senders", "mail_outbox", "subjects", "topics",
-	"tags", "import_batches", "questions", "question_tags", "question_versions", "test_mcq_questions", "test_descriptive_questions",
-	"templates", "blueprints", "papers", "paper_items", "paper_sets", "exports", "rooms", "attempts", "audit_logs"}
+	"tags", "import_batches", "questions", "question_subjects", "question_topics", "question_tags", "question_versions",
+	"templates", "personal_template_defaults", "blueprints", "papers", "paper_items", "paper_sets", "exports", "rooms", "attempts",
+	"teacher_groups", "teacher_group_members", "staff_shares", "audit_logs"}
 
 func exportAll(ctx context.Context, db *store.DB, dir string) error {
 	if dir == "" {
@@ -455,6 +442,17 @@ func importAll(ctx context.Context, o opts) error {
 	if !strings.HasPrefix(o.target, "sqlite:") {
 		return errors.New("this build imports into sqlite:FILE; for PostgreSQL add the pgx driver (see db/migrations-postgres/README.md)")
 	}
+	var missingClassifications int
+	for _, name := range []string{"question_subjects.jsonl", "question_topics.jsonl"} {
+		if _, err := os.Stat(filepath.Join(o.in, name)); errors.Is(err, os.ErrNotExist) {
+			missingClassifications++
+		} else if err != nil {
+			return err
+		}
+	}
+	if missingClassifications == 1 {
+		return errors.New("export is missing a question classification file")
+	}
 	raw, err := sql.Open("sqlite", strings.TrimPrefix(o.target, "sqlite:"))
 	if err != nil {
 		return err
@@ -466,7 +464,11 @@ func importAll(ctx context.Context, o opts) error {
 		return err
 	}
 	_, _ = raw.Exec("PRAGMA foreign_keys = OFF")
+	retired := map[string]bool{}
 	for _, t := range tables {
+		if missingClassifications == 2 && (t == "question_subjects" || t == "question_topics") {
+			continue
+		}
 		f, err := os.Open(filepath.Join(o.in, t+".jsonl"))
 		if err != nil {
 			return err
@@ -479,6 +481,25 @@ func importAll(ctx context.Context, o opts) error {
 			if err := json.Unmarshal(sc.Bytes(), &row); err != nil {
 				f.Close()
 				return err
+			}
+			if t == "app_meta" && row["key"] == "schema_version" {
+				continue // The target schema was just migrated.
+			}
+			if t == "users" && row["role"] == "manager" {
+				id, ok := row["id"].(string)
+				tokenVersion, tokenOK := row["token_version"].(float64)
+				version, versionOK := row["version"].(float64)
+				if !ok || !tokenOK || !versionOK {
+					f.Close()
+					return errors.New("invalid id or version for legacy Manager account")
+				}
+				retired[id] = true
+				row["role"], row["token_version"], row["version"] = "setter", tokenVersion+1, version+1
+			}
+			if t == "refresh_tokens" && row["revoked_at"] == nil {
+				if id, ok := row["user_id"].(string); ok && retired[id] {
+					row["revoked_at"], row["revoke_reason"] = platform.FormatTime(time.Now()), "role_changed"
+				}
 			}
 			cols := make([]string, 0, len(row))
 			for c := range row {
@@ -496,7 +517,17 @@ func importAll(ctx context.Context, o opts) error {
 			n++
 		}
 		f.Close()
+		if err := sc.Err(); err != nil {
+			return fmt.Errorf("%s: %w", t, err)
+		}
 		fmt.Printf("%-28s %d rows\n", t, n)
+	}
+	if missingClassifications == 2 {
+		if err := db.Batch(ctx,
+			store.S("INSERT OR IGNORE INTO question_subjects SELECT id, subject_id FROM questions WHERE subject_id IS NOT NULL"),
+			store.S("INSERT OR IGNORE INTO question_topics SELECT id, topic_id FROM questions WHERE topic_id IS NOT NULL")); err != nil {
+			return err
+		}
 	}
 	_, _ = raw.Exec("PRAGMA foreign_keys = ON")
 	return nil

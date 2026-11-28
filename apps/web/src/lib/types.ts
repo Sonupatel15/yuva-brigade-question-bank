@@ -1,7 +1,7 @@
 // Types mirroring the API responses (apps/api/internal/service). Keep in sync with
 // packages/api-contract/openapi.yaml.
 
-export type Role = "admin" | "manager" | "setter" | "student";
+export type Role = "admin" | "setter" | "student";
 
 export interface User {
   id: string;
@@ -35,6 +35,7 @@ export interface TagRef {
 }
 
 export interface Question {
+  language: string;
   id: string;
   type: "mcq_single" | "mcq_multi" | "descriptive";
   stem: string;
@@ -43,11 +44,14 @@ export interface Question {
   explanation?: string;
   notes?: string;
   marks: number;
+  negativeMark: number;
   difficulty: number;
   subjectId: string | null;
   subjectName: string | null;
   topicId: string | null;
   topicName: string | null;
+  subjects: string[];
+  topics: string[];
   tags: TagRef[];
   untagged: boolean;
   status: "active" | "draft";
@@ -93,6 +97,9 @@ export interface ImportRowResult {
   slNo?: string;
   status: string;
   stem?: string;
+  language?: string;
+  detectedLanguage?: boolean;
+  languageReview?: string;
   existingId?: string;
   inFileRow?: number;
   errors?: RowError[];
@@ -127,6 +134,7 @@ export interface PaperDetails {
 }
 
 export interface PaperItem {
+  language: string;
   id: string;
   questionId: string;
   questionVersionNo: number;
@@ -139,6 +147,7 @@ export interface PaperItem {
   explanation?: string;
   notes?: string;
   marks: number;
+  negativeMark: number;
   difficulty: number;
   isPinned: boolean;
   isEdited: boolean;
@@ -152,7 +161,13 @@ export interface RoomRef {
   status: string;
 }
 
-export interface Paper {
+export interface StaffAccess {
+  canShare?: boolean;
+  canEdit?: boolean;
+  canGrade?: boolean;
+}
+
+export interface Paper extends StaffAccess {
   id: string;
   publicId: string;
   title: string;
@@ -192,6 +207,7 @@ export interface TemplateSettings {
   headerLines: string[];
   logoLeftPosition: string;
   logoRightPosition: string;
+  logoScale?: number;
   instructions: string;
   sectionAInstructions: string;
   sectionBInstructions: string;
@@ -207,7 +223,10 @@ export interface TemplateSettings {
   showNotesInKey: boolean;
 }
 
-export interface Template {
+export interface Template extends StaffAccess {
+  adminCreated: boolean;
+  createdBy: string;
+  isPersonalDefault: boolean;
   id: string;
   name: string;
   isDefault: boolean;
@@ -221,6 +240,7 @@ export interface RenderItem {
   number: number;
   text: string;
   marks: number;
+  negativeMark?: number;
   multi?: boolean;
   options?: Array<{ label: string; text: string }>;
   answerLines?: number;
@@ -233,6 +253,7 @@ export interface RenderModel {
   publicId: string;
   template: {
     logos: Array<{ url: string; position: string }>;
+    logoScale?: number;
     institution: string;
     address: string;
     headerLines: string[];
@@ -257,7 +278,8 @@ export interface RoomCounts {
   tabSwitches: number;
 }
 
-export interface Room {
+export interface Room extends StaffAccess {
+  paperSets?: string[];
   id: string;
   paperId: string;
   paperPublicId: string;
@@ -277,6 +299,7 @@ export interface Room {
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
   negativeMark: number;
+  useQuestionDeductions: boolean;
   resultsVisibility: "immediate" | "after_close" | "never";
   showCorrectAnswers: boolean;
   createdAt: string;
@@ -298,6 +321,7 @@ export interface JoinInfo {
   questionCount: number;
   totalMarks: number;
   negativeMark: number;
+  hasQuestionDeductions: boolean;
   serverTime: string;
   existingAttemptId?: string;
   attemptsUsed: number;
@@ -312,6 +336,7 @@ export interface StudentQuestion {
   multi: boolean;
   stem: string;
   marks: number;
+  negativeMark: number;
   options?: Array<{ value: number; label: string; text: string }>;
 }
 
@@ -339,6 +364,7 @@ export interface Attempt {
   serverTime: string;
   startedAt: string;
   deadlineAt: string | null;
+  durationMinutes: number | null;
   submittedAt: string | null;
   negativeMark: number;
   maxScore: number;

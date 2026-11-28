@@ -1,29 +1,31 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Icon } from "../../components/icons";
-import { Badge, Button, Empty, ErrorState, Field, LoadMore, Loading, PageHead, StatusBadge } from "../../components/ui";
-import { get, qs } from "../../lib/api";
+import { Badge, Button, Empty, ErrorState, Field, Loading, PageHead, Pagination, StatusBadge, useUi } from "../../components/ui";
+import { del, errorMessage } from "../../lib/api";
 import { fmtDate, fmtMarks } from "../../lib/format";
-import { useDebounced } from "../../lib/hooks";
+import { useCursorPage, useDebounced } from "../../lib/hooks";
 import { Link } from "../../lib/router";
-import { useTaxonomy } from "../../lib/taxonomy";
-import type { Page, Paper } from "../../lib/types";
+import { useResourceActions } from "../../lib/staffAccess";
+import type { Paper } from "../../lib/types";
+import { LanguageFilter } from "../questions/filters";
 
 /** Question Papers library (spec 4.6). */
 export function PaperLibrary(): JSX.Element {
-  const tax = useTaxonomy();
-  const [f, setF] = useState({ q: "", status: "", hasSession: "", subject: "", from: "", to: "" });
+  const getActions = useResourceActions("papers");
+  const [f, setF] = useState({ q: "", status: "", hasSession: "", from: "", to: "", language: "" });
   const df = useDebounced(f, 300);
-  const [page, setPage] = useState<Page<Paper> | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [busy, setBusy] = useState(false);
-  const base = { ...df, limit: 30 };
-  const key = JSON.stringify(base);
-  const load = (): void => {
-    setError(null);
-    get<Page<Paper>>(`/papers${qs(base)}`).then(setPage).catch(setError);
+  const { data: page, error, loading, reload, controls } = useCursorPage<Paper>("/papers", { ...df, limit: 25 });
+  const { confirm, toast } = useUi();
+  const remove = async (paper: Paper): Promise<void> => {
+    if (!(await confirm({ title: "Delete paper?", message: `${paper.publicId} will be removed from the library. Close or delete any active, scheduled, or draft sessions first.`, confirmLabel: "Delete", danger: true }))) return;
+    try {
+      await del(`/papers/${paper.id}`);
+      reload();
+      toast("Paper deleted");
+    } catch (e) {
+      toast(errorMessage(e), { tone: "error" });
+    }
   };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(load, [key]);
   return (
     <>
       <PageHead title="Question papers" actions={<Link className="btn primary" to="/papers/new"><Icon name="plus" size={18} /> New paper</Link>} />
@@ -39,16 +41,13 @@ export function PaperLibrary(): JSX.Element {
             <option value="">Any</option><option value="yes">Has a session</option><option value="no">No session</option>
           </select>
         </Field>
-        <Field label="Subject" htmlFor="psub">
-          <select id="psub" value={f.subject} onChange={(e) => setF({ ...f, subject: e.target.value })}>
-            <option value="">All</option>
-            {tax?.subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-          </select>
-        </Field>
         <Field label="Created from" htmlFor="pf"><input id="pf" type="date" value={f.from} onChange={(e) => setF({ ...f, from: e.target.value })} /></Field>
+        <Field label="Created to" htmlFor="pt"><input id="pt" type="date" value={f.to} onChange={(e) => setF({ ...f, to: e.target.value })} /></Field>
+        <LanguageFilter selected={f.language ? f.language.split(",") : []} onChange={(languages) => setF({ ...f, language: languages.join(",") })} />
       </div>
-      {error ? <ErrorState error={error} onRetry={load} /> : null}
-      {!page && !error ? <Loading /> : null}
+      <Pagination {...controls} />
+      {error ? <ErrorState error={error} onRetry={reload} /> : null}
+      {loading ? <Loading /> : null}
       {page?.items.length === 0 ? (
         <div className="card"><Empty icon="paper" title="No question papers yet"><p>Every generated paper is saved here automatically with a unique ID.</p><Link className="btn primary" to="/papers/new">Create a paper</Link></Empty></div>
       ) : null}
@@ -56,7 +55,7 @@ export function PaperLibrary(): JSX.Element {
         <div className="table-wrap">
           <table className="rtable">
             <thead>
-              <tr><th>ID</th><th>Title</th><th>Mode</th><th>Questions</th><th>Marks</th><th>Level</th><th>Status</th><th>Created</th><th>Sessions</th></tr>
+              <tr><th>ID</th><th>Title</th><th>Mode</th><th>Questions</th><th>Marks</th><th>Level</th><th>Status</th><th>Created</th><th>Sessions</th><th className="actions">Actions</th></tr>
             </thead>
             <tbody>
               {page.items.map((p) => (
@@ -74,21 +73,17 @@ export function PaperLibrary(): JSX.Element {
                       <div key={r.id}><Link to={`/sessions/${r.id}`} className="mono">{r.code}</Link> <Badge tone={r.status === "open" ? "green" : "gray"}>{r.status}</Badge></div>
                     )) : <span className="muted">-</span>}
                   </td>
+                  <td className="actions" data-label="">
+                    {getActions(p).canDelete ? <Button size="sm" variant="danger" icon="trash" disabled={p.rooms.some((r) => ["open", "scheduled", "draft"].includes(r.status))} onClick={() => void remove(p)}>Delete</Button> : null}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       ) : null}
-      <LoadMore next={page?.nextCursor} busy={busy} onMore={async () => {
-        if (!page?.nextCursor) return;
-        setBusy(true);
-        const n = await get<Page<Paper>>(`/papers${qs({ ...base, cursor: page.nextCursor })}`);
-        setPage({ ...n, items: [...page.items, ...n.items] });
-        setBusy(false);
-      }} />
       <p className="small muted" style={{ marginTop: 12 }}>Drafts that are never kept, finalised, exported or linked to a session are cleaned up automatically after the retention period.</p>
-      <Button variant="ghost" onClick={() => setF({ q: "", status: "", hasSession: "", subject: "", from: "", to: "" })}>Reset filters</Button>
+      <Button variant="ghost" onClick={() => setF({ q: "", status: "", hasSession: "", from: "", to: "", language: "" })}>Reset filters</Button>
     </>
   );
 }

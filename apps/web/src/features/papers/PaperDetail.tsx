@@ -1,22 +1,24 @@
 import { useEffect, useState, type DragEvent } from "react";
 import { Icon } from "../../components/icons";
-import { Badge, Button, Check, Dialog, Difficulty, ErrorState, FormError, Loading, PageHead, Segmented, StatusBadge, Tabs, TextField, useUi } from "../../components/ui";
+import { Badge, Button, Check, Dialog, Difficulty, ErrorState, FormError, Loading, PageHead, Pagination, Segmented, StatusBadge, Tabs, TextField, useUi } from "../../components/ui";
 import { ApiError, del, errorMessage, get, patch, post, put } from "../../lib/api";
 import { downloadBlob, fmtDateTime, fmtMarks } from "../../lib/format";
-import { useApi, useMediaQuery } from "../../lib/hooks";
+import { useApi, useListPage, useMediaQuery } from "../../lib/hooks";
 import { Link, navigate } from "../../lib/router";
+import { useResourceActions } from "../../lib/staffAccess";
 import type { Paper, PaperDetails, PaperItem, Question, RenderModel, Template } from "../../lib/types";
 import { buildDocx, buildZip, exportFileName, loadModel } from "../exports/docx";
 import { PaperPreview } from "../exports/PaperPreview";
 import { QuestionForm, type QuestionDraft } from "../questions/QuestionForm";
 import { QuestionPicker } from "../questions/QuestionPicker";
+import { ShareButton } from "../admin/Sharing";
 
 type View = "paper" | "key" | "both" | "edit";
 
 export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.Element {
   const res = useApi<Paper>(`/papers/${id}`);
   const [paper, setPaper] = useState<Paper | null>(null);
-  const [view, setView] = useState<View>(edit ? "edit" : "paper");
+  const [requestedView, setView] = useState<View>(edit ? "edit" : "paper");
   const [set, setSet] = useState("A");
   const [models, setModels] = useState<{ paper?: RenderModel; key?: RenderModel }>({});
   const [busy, setBusy] = useState("");
@@ -25,9 +27,14 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
   const [editingDetails, setEditingDetails] = useState(false);
   const wide = useMediaQuery("(min-width: 1024px)");
   const { toast, confirm } = useUi();
+  const getActions = useResourceActions("papers");
+  const canEdit = paper ? getActions(paper).canEdit : false;
+  const view = requestedView === "edit" && (!canEdit || paper?.status === "finalised") ? "paper" : requestedView;
 
   useEffect(() => {
-    if (res.data) setPaper(res.data);
+    if (res.data) {
+      setPaper(res.data);
+    }
   }, [res.data]);
   useEffect(() => {
     if (!paper || view === "edit") return;
@@ -43,6 +50,7 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
   if (res.loading && !paper) return <Loading />;
   if (res.error || !paper) return <ErrorState error={res.error} onRetry={res.reload} />;
   const finalised = paper.status === "finalised";
+  const { canDelete } = getActions(paper);
   const items = paper.items ?? [];
   const run = async (label: string, fn: () => Promise<Paper | void>, msg?: string): Promise<void> => {
     setBusy(label);
@@ -68,8 +76,12 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
       setBusy("");
     }
   };
-  const pdf = (kind: "question_paper" | "answer_key"): void => {
-    window.open(`/papers/${paper.id}/print?set=${set}&kind=${kind}`, "_blank", "noopener");
+  const pdf = async (kind: "question_paper" | "answer_key"): Promise<void> => {
+    await run(`pdf-${kind}`, async () => {
+      const [m, { buildPdf }] = await Promise.all([loadModel(paper.id, set, kind), import("../exports/pdf")]);
+      downloadBlob(await buildPdf(m), exportFileName(m, "pdf"));
+      await post(`/papers/${paper.id}/exports`, { setCode: set, kind, format: "pdf" });
+    });
   };
   const zip = async (): Promise<void> => {
     setBusy("zip");
@@ -102,8 +114,9 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
         title={<>{paper.title} <StatusBadge status={paper.status} /></>}
         actions={
           <>
-            {paper.status === "draft" ? <Button busy={busy === "keep"} onClick={() => void run("keep", () => post<Paper>(`/papers/${paper.id}/keep`), "Paper kept")}>Keep</Button> : null}
-            {!finalised ? (
+            {paper.canShare ? <ShareButton key={paper.id} resource="papers" id={paper.id} /> : null}
+            {canEdit && paper.status === "draft" ? <Button busy={busy === "keep"} onClick={() => void run("keep", () => post<Paper>(`/papers/${paper.id}/keep`), "Paper kept")}>Keep</Button> : null}
+            {canEdit ? (!finalised ? (
               <Button busy={busy === "fin"} onClick={async () => {
                 if (await confirm({ title: "Finalise paper?", message: "A finalised paper is locked. Later changes create a new revision.", confirmLabel: "Finalise" }))
                   void run("fin", () => post<Paper>(`/papers/${paper.id}/finalise`), "Paper finalised");
@@ -113,13 +126,13 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
                 const p = await post<Paper>(`/papers/${paper.id}/revise`);
                 navigate(`/papers/${p.id}/edit`);
               }, "New revision created")}>Create revision</Button>
-            )}
+            )) : null}
             <Button busy={busy === "dup"} onClick={() => void run("dup", async () => {
               const p = await post<Paper>(`/papers/${paper.id}/duplicate`);
               navigate(`/papers/${p.id}`);
             }, "Paper duplicated")}>Duplicate</Button>
-            <Link className="btn primary" to={`/sessions/new?paper=${paper.id}`}><Icon name="session" size={18} /> Online session</Link>
-            <Button variant="danger" iconOnly icon="trash" aria-label="Delete paper" onClick={async () => {
+            {canEdit ? <Link className="btn primary" to={`/sessions/new?paper=${paper.id}`}><Icon name="session" size={18} /> Online session</Link> : null}
+            {canDelete ? <Button variant="danger" iconOnly icon="trash" aria-label="Delete paper" onClick={async () => {
               if (!(await confirm({ title: "Delete paper?", message: `${paper.publicId} will be removed from the library. It cannot be deleted while an online session is open or scheduled.`, confirmLabel: "Delete", danger: true }))) return;
               try {
                 await del(`/papers/${paper.id}`);
@@ -128,7 +141,7 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
               } catch (e) {
                 toast(errorMessage(e), { tone: "error" });
               }
-            }} />
+            }} /> : null}
           </>
         }
       />
@@ -155,8 +168,8 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
           <div className="row">
             <Button size="sm" icon="download" busy={busy === "docx-question_paper"} onClick={() => void download("question_paper")}>Paper DOCX</Button>
             <Button size="sm" icon="download" busy={busy === "docx-answer_key"} onClick={() => void download("answer_key")}>Key DOCX</Button>
-            <Button size="sm" icon="paper" onClick={() => pdf("question_paper")}>Paper PDF</Button>
-            <Button size="sm" icon="paper" onClick={() => pdf("answer_key")}>Key PDF</Button>
+            <Button size="sm" icon="download" busy={busy === "pdf-question_paper"} onClick={() => void pdf("question_paper")}>Paper PDF</Button>
+            <Button size="sm" icon="download" busy={busy === "pdf-answer_key"} onClick={() => void pdf("answer_key")}>Key PDF</Button>
             {paper.sets.length > 1 ? <Button size="sm" icon="download" busy={busy === "zip"} onClick={() => void zip()}>All sets (ZIP)</Button> : null}
           </div>
         </div>
@@ -164,12 +177,15 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
       <Tabs value={view} onChange={setView} tabs={[
         { value: "paper", label: "Question paper" }, { value: "key", label: "Answer key" },
         ...(wide ? [{ value: "both" as View, label: "Side by side" }] : []),
-        ...(!finalised ? [{ value: "edit" as View, label: "Edit questions" }] : []),
+        ...(canEdit && !finalised ? [{ value: "edit" as View, label: "Edit questions" }] : []),
       ]} />
-      {view === "paper" ? (models.paper ? <PaperPreview model={models.paper} /> : <Loading />) : null}
-      {view === "key" ? (models.key ? <PaperPreview model={models.key} /> : <Loading />) : null}
+      {view === "paper" ? (models.paper ? <PaperPreview model={models.paper} key={`paper-${id}-${set}`} paginated /> : <Loading />) : null}
+      {view === "key" ? (models.key ? <PaperPreview model={models.key} key={`key-${id}-${set}`} paginated /> : <Loading />) : null}
       {view === "both" ? (
-        models.paper && models.key ? <div className="split"><PaperPreview model={models.paper} /><PaperPreview model={models.key} /></div> : <Loading />
+        models.paper && models.key ? <div className="split preview-panes">
+          <section aria-label="Question paper preview" tabIndex={0}><PaperPreview model={models.paper} key={`paper-${id}-${set}`} paginated /></section>
+          <section aria-label="Answer key preview" tabIndex={0}><PaperPreview model={models.key} key={`key-${id}-${set}`} paginated /></section>
+        </div> : <Loading />
       ) : null}
       {view === "edit" ? (
         <>
@@ -212,6 +228,8 @@ function ItemList({ items, onReorder, onMove, onEdit, onReplace, onRemove, busy 
   onEdit: (it: PaperItem) => void; onReplace: (it: PaperItem) => void; onRemove: (it: PaperItem) => void;
 }): JSX.Element {
   const [drag, setDrag] = useState<string | null>(null);
+  const pageSize = 10;
+  const page = useListPage(items, pageSize);
   const onDrop = (e: DragEvent, target: string): void => {
     e.preventDefault();
     if (!drag || drag === target) return;
@@ -222,7 +240,10 @@ function ItemList({ items, onReorder, onMove, onEdit, onReplace, onRemove, busy 
   };
   return (
     <div>
-      {items.map((it, i) => (
+      <Pagination {...page.controls} />
+      {page.items.map((it, idx) => {
+        const i = (page.controls.number - 1) * pageSize + idx;
+        return (
         <div key={it.id} className={`item-row ${drag === it.id ? "dragging" : ""}`} draggable={!busy}
           onDragStart={() => setDrag(it.id)} onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDrop(e, it.id)}>
           <span className="drag-handle" aria-hidden="true"><Icon name="grip" /></span>
@@ -235,6 +256,7 @@ function ItemList({ items, onReorder, onMove, onEdit, onReplace, onRemove, busy 
             ) : <div className="small muted pre" style={{ marginTop: 4 }}>{it.modelAnswer}</div>}
             <div className="row small" style={{ gap: 8, marginTop: 6 }}>
               <Difficulty value={it.difficulty} /> {fmtMarks(it.marks)} mark(s)
+              {it.negativeMark > 0 ? <Badge tone="gray">−{fmtMarks(it.negativeMark)} if wrong</Badge> : null}
               {it.isPinned ? <Badge tone="blue">picked</Badge> : null}
               {it.isEdited ? <Badge tone="amber">edited for this paper</Badge> : null}
             </div>
@@ -247,15 +269,16 @@ function ItemList({ items, onReorder, onMove, onEdit, onReplace, onRemove, busy 
             <Button size="sm" iconOnly icon="trash" aria-label="Remove" disabled={busy} onClick={() => onRemove(it)} />
           </div>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
 
 function EditItemDialog({ paper, item, onClose, onSaved }: { paper: Paper; item: PaperItem; onClose: () => void; onSaved: (p: Paper) => void }): JSX.Element {
   const [d, setD] = useState<QuestionDraft>({
-    type: item.section === "mcq" ? "mcq" : "descriptive", stem: item.stem, options: item.options ?? [], modelAnswer: item.modelAnswer ?? "",
-    explanation: item.explanation ?? "", notes: item.notes ?? "", marks: String(item.marks), difficulty: item.difficulty, subject: "", topic: "", tags: "",
+    type: item.section === "mcq" ? "mcq" : "descriptive", stem: item.stem, language: item.language ?? "und", options: item.options ?? [], modelAnswer: item.modelAnswer ?? "",
+    explanation: item.explanation ?? "", notes: item.notes ?? "", marks: String(item.marks), negativeMark: String(item.negativeMark), difficulty: item.difficulty, subject: "", topic: "", tags: "",
     status: "active", scoringMode: "all_or_nothing", source: "",
   });
   const [lines, setLines] = useState(String(item.answerLines));
@@ -274,7 +297,7 @@ function EditItemDialog({ paper, item, onClose, onSaved }: { paper: Paper; item:
       } else {
         onSaved(await patch<Paper>(`/papers/${paper.id}/items/${item.id}`, {
           stem: d.stem, options: d.type === "mcq" ? d.options.filter((o) => o.text.trim()) : undefined, modelAnswer: d.modelAnswer,
-          explanation: d.explanation, notes: d.notes, marks: Number(d.marks), answerLines: Number(lines) || 0, alsoUpdateBank: alsoBank,
+          explanation: d.explanation, notes: d.notes, marks: Number(d.marks), language: d.language, answerLines: Number(lines) || 0, alsoUpdateBank: alsoBank,
         }));
       }
     } catch (e) {

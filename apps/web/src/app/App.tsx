@@ -5,6 +5,7 @@ import { matchPath, navigate, useLocation } from "../lib/router";
 import { Layout } from "./Layout";
 
 const pages = {
+  Home: lazy(() => import("../features/home/Home")),
   Login: lazy(() => import("../features/auth/AuthPages").then((m) => ({ default: m.LoginPage }))),
   Register: lazy(() => import("../features/auth/AuthPages").then((m) => ({ default: m.RegisterPage }))),
   VerifyEmail: lazy(() => import("../features/auth/AuthPages").then((m) => ({ default: m.VerifyEmailPage }))),
@@ -18,7 +19,6 @@ const pages = {
   QuestionView: lazy(() => import("../features/questions/QuestionView").then((m) => ({ default: m.QuestionView }))),
   QuestionEditor: lazy(() => import("../features/questions/QuestionEditor").then((m) => ({ default: m.QuestionEditorPage }))),
   RecycleBin: lazy(() => import("../features/questions/RecycleBin").then((m) => ({ default: m.RecycleBin }))),
-  TestData: lazy(() => import("../features/testdata/TestData").then((m) => ({ default: m.TestData }))),
   Imports: lazy(() => import("../features/imports/Imports").then((m) => ({ default: m.ImportList }))),
   ImportNew: lazy(() => import("../features/imports/Imports").then((m) => ({ default: m.ImportWizard }))),
   ImportDetail: lazy(() => import("../features/imports/Imports").then((m) => ({ default: m.ImportDetail }))),
@@ -51,6 +51,7 @@ interface Route {
 }
 
 const routes: Route[] = [
+  { path: "/", kind: "public", render: () => <pages.Home /> },
   { path: "/login", kind: "public", render: () => <pages.Login /> },
   { path: "/register", kind: "public", render: () => <pages.Register /> },
   { path: "/verify-email", kind: "public", render: () => <pages.VerifyEmail /> },
@@ -59,16 +60,15 @@ const routes: Route[] = [
   { path: "/accept-invite", kind: "public", render: () => <pages.Invite /> },
   { path: "/join", kind: "public", render: () => <pages.Join /> },
   { path: "/join/:code", kind: "public", render: (p) => <pages.Join code={p.code} /> },
-  { path: "/test/:attemptId", kind: "player", render: (p) => <pages.Player attemptId={p.attemptId} /> },
+  { path: "/test/:attemptId", kind: "player", render: (p) => <pages.Player key={p.attemptId} attemptId={p.attemptId} /> },
   { path: "/change-password", kind: "bare", render: () => <pages.ChangePassword /> },
   { path: "/account", kind: "app", render: () => <pages.Account /> },
-  { path: "/", kind: "app", perm: "papers.create", render: () => <pages.Dashboard /> },
+  { path: "/dashboard", kind: "app", perm: "papers.create", render: () => <pages.Dashboard /> },
   { path: "/questions", kind: "app", perm: "questions.view", render: () => <pages.Questions /> },
   { path: "/questions/new", kind: "app", perm: "questions.edit", render: () => <pages.QuestionEditor /> },
   { path: "/questions/deleted", kind: "app", perm: "questions.view", render: () => <pages.RecycleBin /> },
   { path: "/questions/:id", kind: "app", perm: "questions.view", render: (p) => <pages.QuestionView id={p.id} /> },
   { path: "/questions/:id/edit", kind: "app", perm: "questions.edit", render: (p) => <pages.QuestionEditor id={p.id} /> },
-  { path: "/test-data", kind: "app", perm: "questions.view", render: () => <pages.TestData /> },
   { path: "/imports", kind: "app", perm: "questions.edit", render: () => <pages.Imports /> },
   { path: "/imports/new", kind: "app", perm: "questions.edit", render: () => <pages.ImportNew /> },
   { path: "/imports/:id", kind: "app", perm: "questions.edit", render: (p) => <pages.ImportDetail id={p.id} /> },
@@ -131,7 +131,8 @@ export function App(): JSX.Element {
   if (user.mustChangePassword && path !== "/change-password") return <Redirect to="/change-password" />;
   if (route.kind === "bare" || route.kind === "player") return content;
   if (route.perm && !can(route.perm)) {
-    if (path === "/") return <Redirect to={can("tests.take") ? "/my-tests" : "/account"} />;
+    if (user.role === "student" && path !== "/my-tests") return <Redirect to="/my-tests" />;
+    if (path === "/dashboard") return <Redirect to={can("tests.take") ? "/my-tests" : "/account"} />;
     return (
       <Layout>
         <div className="alert error">You do not have permission to open this page.</div>

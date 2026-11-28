@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Logo } from "../../components/icons";
 import { Turnstile } from "../../components/Turnstile";
-import { Button, FormError, PageHead, TextField, useUi } from "../../components/ui";
+import { Button, FormError, PageHead, SelectField, TextField, useUi } from "../../components/ui";
 import { ApiError, post } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
+import { roleLabel } from "../../lib/format";
 import { Link, navigate, useQueryParam } from "../../lib/router";
 import type { User } from "../../lib/types";
 
@@ -25,12 +26,20 @@ function AuthCard({ title, children }: { title: string; children: ReactNode }): 
 }
 
 function homeFor(u: User): string {
-  return u.permissions?.includes("papers.create") ? "/" : "/my-tests";
+  return u.permissions?.includes("papers.create") ? "/dashboard" : "/my-tests";
 }
+
+const loginRoles = [
+  { value: "student", label: "Student" },
+  { value: "admin", label: "Administrator" },
+  { value: "setter", label: roleLabel.setter },
+];
 
 export function LoginPage(): JSX.Element {
   const { setUser, config, user } = useAuth();
   const next = useQueryParam("next");
+  const requestedRole = useQueryParam("role");
+  const [role, setRole] = useState(loginRoles.find((r) => r.value === requestedRole)?.value ?? "student");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(false);
@@ -40,14 +49,14 @@ export function LoginPage(): JSX.Element {
   const [token, setToken] = useState("");
   const onToken = useCallback((t: string) => setToken(t), []);
   useEffect(() => {
-    if (user) navigate(next || homeFor(user), { replace: true });
+    if (user) navigate(user.mustChangePassword ? "/change-password" : next || homeFor(user), { replace: true });
   }, [user, next]);
   const submit = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      const u = await post<User>("/auth/login", { email, password, rememberMe: remember, turnstileToken: token });
+      const u = await post<User>("/auth/login", { email, password, role, rememberMe: remember, turnstileToken: token });
       setUser(u);
       navigate(u.mustChangePassword ? "/change-password" : next || homeFor(u), { replace: true });
     } catch (err) {
@@ -63,6 +72,7 @@ export function LoginPage(): JSX.Element {
       <form onSubmit={submit} noValidate>
         <FormError error={error} />
         {unverified ? <ResendVerification email={email} /> : null}
+        <SelectField label="Account type" value={role} options={loginRoles} onChange={(v) => { setRole(v); setError(null); }} />
         <TextField label="Email" type="email" value={email} onChange={setEmail} autoComplete="username" required autoFocus />
         <TextField label="Password" type="password" value={password} onChange={setPassword} autoComplete="current-password" required />
         <label className="check">
@@ -74,10 +84,9 @@ export function LoginPage(): JSX.Element {
         </Button>
       </form>
       <hr className="sep" />
-      <div className="stack small">
-        <Link to="/forgot-password">Forgot password?</Link>
-        {config?.selfRegistrationEnabled ? <Link to="/register">Create a student account</Link> : null}
-        <Link to="/join">Join a test with a session code</Link>
+      <div className="stack auth-links">
+        <Link className="btn" to="/forgot-password">Forgot password?</Link>
+        {config?.selfRegistrationEnabled ? <Link className="btn" to="/register">Create a student account</Link> : null}
       </div>
     </AuthCard>
   );
@@ -354,7 +363,7 @@ export function AccountPage(): JSX.Element {
             <dt>Email</dt>
             <dd>{user?.email}</dd>
             <dt>Role</dt>
-            <dd>{user?.role}</dd>
+            <dd>{user ? roleLabel[user.role] : null}</dd>
             {user?.rollNumber ? (
               <>
                 <dt>Roll number</dt>

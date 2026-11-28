@@ -1,16 +1,30 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../../components/icons";
 import { QrCode } from "../../components/QrCode";
-import { Badge, Button, Check, Empty, ErrorState, FormError, Loading, PageHead, SelectField, StatusBadge, TextField, useUi } from "../../components/ui";
+import { Badge, Button, Check, Empty, ErrorState, FormError, Loading, PageHead, Pagination, SelectField, StatusBadge, TextField, useUi } from "../../components/ui";
 import { ApiError, del, errorMessage, get, patch, post } from "../../lib/api";
 import { fmtDateTime, fmtMarks, fromLocalInput, toLocalInput } from "../../lib/format";
-import { useApi, useVisiblePolling } from "../../lib/hooks";
+import { useApi, useCursorPage, useVisiblePolling } from "../../lib/hooks";
 import { Link, navigate, useQueryParam } from "../../lib/router";
-import type { Page, Paper, Room } from "../../lib/types";
+import { useResourceActions } from "../../lib/staffAccess";
+import type { Paper, Room } from "../../lib/types";
+import { ShareButton } from "../admin/Sharing";
 
 export function SessionList(): JSX.Element {
+  const getActions = useResourceActions("rooms");
   const [status, setStatus] = useState("");
-  const list = useApi<Page<Room>>(`/rooms?limit=100${status ? `&status=${status}` : ""}`);
+  const list = useCursorPage<Room>("/rooms", { limit: 25, status });
+  const { confirm, toast } = useUi();
+  const remove = async (room: Room): Promise<void> => {
+    if (!(await confirm({ title: "Delete session?", message: "Attempts are kept in the database but the session is hidden.", confirmLabel: "Delete", danger: true }))) return;
+    try {
+      await del(`/rooms/${room.id}`);
+      list.reload();
+      toast("Session deleted");
+    } catch (e) {
+      toast(errorMessage(e), { tone: "error" });
+    }
+  };
   return (
     <>
       <PageHead title="Online sessions" actions={<Link className="btn primary" to="/papers"><Icon name="plus" size={18} /> New session from a paper</Link>} />
@@ -22,6 +36,7 @@ export function SessionList(): JSX.Element {
           </select>
         </label>
       </div>
+      <Pagination {...list.controls} />
       {list.error ? <ErrorState error={list.error} onRetry={list.reload} /> : null}
       {list.loading && !list.data ? <Loading /> : null}
       {list.data?.items.length === 0 ? (
@@ -30,7 +45,7 @@ export function SessionList(): JSX.Element {
       {list.data?.items.length ? (
         <div className="table-wrap">
           <table className="rtable">
-            <thead><tr><th>Session</th><th>Code</th><th>Status</th><th>Window</th><th>Participants</th><th>Paper</th></tr></thead>
+            <thead><tr><th>Session</th><th>Code</th><th>Status</th><th>Window</th><th>Participants</th><th>Paper</th><th className="actions">Actions</th></tr></thead>
             <tbody>
               {list.data.items.map((r) => (
                 <tr key={r.id}>
@@ -40,6 +55,9 @@ export function SessionList(): JSX.Element {
                   <td data-label="Window" className="small">{r.opensAt ? fmtDateTime(r.opensAt) : "Manual open"} - {r.closesAt ? fmtDateTime(r.closesAt) : "manual close"}</td>
                   <td data-label="Participants">{r.counts.joined} joined, {r.counts.submitted} submitted</td>
                   <td data-label="Paper"><Link to={`/papers/${r.paperId}`} className="mono">{r.paperPublicId}</Link></td>
+                  <td className="actions" data-label="">
+                    {getActions(r).canDelete ? <Button size="sm" variant="danger" icon="trash" disabled={r.status === "open"} onClick={() => void remove(r)}>Delete</Button> : null}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -63,12 +81,14 @@ interface FormState {
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
   negativeMark: string;
+  useQuestionDeductions: boolean;
   resultsVisibility: "immediate" | "after_close" | "never";
   showCorrectAnswers: boolean;
 }
 
 /** Create or edit a session. No late-join setting: joiners always get the remaining time (spec 5). */
 export function SessionForm({ id }: { id?: string }): JSX.Element {
+  const [shareAfterSave, setShareAfterSave] = useState(false);
   const paperParam = useQueryParam("paper");
   const room = useApi<Room>(id ? `/rooms/${id}` : null);
   const [paper, setPaper] = useState<Paper | null>(null);
@@ -76,20 +96,25 @@ export function SessionForm({ id }: { id?: string }): JSX.Element {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const { toast } = useUi();
+  const getActions = useResourceActions("rooms");
+  const existingRoom = room.data;
+  const canEdit = existingRoom ? getActions(existingRoom).canEdit : false;
+  const legacyPaperId = canEdit && existingRoom?.canEdit === undefined ? existingRoom?.paperId : undefined;
+  const paperIdToLoad = id ? legacyPaperId : paperParam;
   useEffect(() => {
-    const pid = id ? room.data?.paperId : paperParam;
-    if (pid) get<Paper>(`/papers/${pid}`).then(setPaper).catch(setError);
-  }, [id, paperParam, room.data]);
+    if (paperIdToLoad) get<Paper>(`/papers/${paperIdToLoad}`).then(setPaper).catch(setError);
+  }, [paperIdToLoad]);
   useEffect(() => {
     if (id && room.data && !f) {
       const r = room.data;
       setF({ paperId: r.paperId, title: r.title, opensAt: toLocalInput(r.opensAt), closesAt: toLocalInput(r.closesAt), durationMinutes: r.durationMinutes ? String(r.durationMinutes) : "",
         accessMode: r.accessMode, setMode: r.setMode, setCode: r.setCode ?? "A", maxAttempts: String(r.maxAttempts), shuffleQuestions: r.shuffleQuestions,
-        shuffleOptions: r.shuffleOptions, negativeMark: String(r.negativeMark), resultsVisibility: r.resultsVisibility, showCorrectAnswers: r.showCorrectAnswers });
+        shuffleOptions: r.shuffleOptions, negativeMark: String(r.negativeMark), useQuestionDeductions: !!r.useQuestionDeductions,
+        resultsVisibility: r.resultsVisibility, showCorrectAnswers: r.showCorrectAnswers });
     }
     if (!id && paper && !f) {
       setF({ paperId: paper.id, title: paper.title, opensAt: "", closesAt: "", durationMinutes: paper.details.durationMinutes ? String(paper.details.durationMinutes) : "",
-        accessMode: "guest_allowed", setMode: "single", setCode: "A", maxAttempts: "1", shuffleQuestions: true, shuffleOptions: true, negativeMark: "0",
+        accessMode: "guest_allowed", setMode: "single", setCode: "A", maxAttempts: "1", shuffleQuestions: true, shuffleOptions: true, negativeMark: "0", useQuestionDeductions: true,
         resultsVisibility: "after_close", showCorrectAnswers: false });
     }
   }, [id, room.data, paper, f]);
@@ -101,7 +126,13 @@ export function SessionForm({ id }: { id?: string }): JSX.Element {
       </>
     );
   }
+  if (room.error) return <ErrorState error={room.error} onRetry={room.reload} />;
+  if (id && existingRoom && !canEdit) {
+    return <><PageHead title="Edit session" /><div className="alert info">You do not have permission to edit this session. <Link to={`/sessions/${id}`}>Back to session</Link></div></>;
+  }
+  if (legacyPaperId && !paper) return error ? <ErrorState error={error} /> : <Loading />;
   if (!f) return error ? <ErrorState error={error} /> : <Loading />;
+  const sets = existingRoom?.paperSets ?? paper?.sets ?? [];
   const status = room.data?.status ?? "draft";
   const setupLocked = !!id && status !== "draft" && status !== "scheduled";
   const fe = error instanceof ApiError ? error.fieldErrors() : {};
@@ -115,13 +146,15 @@ export function SessionForm({ id }: { id?: string }): JSX.Element {
       closesAt: status === "closed" || status === "archived" ? undefined : fromLocalInput(f.closesAt),
       durationMinutes: f.durationMinutes ? Number(f.durationMinutes) : undefined, clearDuration: !f.durationMinutes,
       accessMode: f.accessMode, setMode: f.setMode, setCode: f.setCode, maxAttempts: Number(f.maxAttempts) || 1,
-      shuffleQuestions: f.shuffleQuestions, shuffleOptions: f.shuffleOptions, negativeMark: Number(f.negativeMark) || 0,
+      shuffleQuestions: f.shuffleQuestions, shuffleOptions: f.shuffleOptions,
+      useQuestionDeductions: setupLocked ? undefined : f.useQuestionDeductions,
+      negativeMark: setupLocked || f.useQuestionDeductions ? undefined : Number(f.negativeMark),
       resultsVisibility: f.resultsVisibility, showCorrectAnswers: f.showCorrectAnswers, version: room.data?.version,
     };
     try {
       const r = id ? await patch<Room>(`/rooms/${id}`, body) : await post<Room>("/rooms", body);
       toast(id ? "Session updated" : "Session created");
-      navigate(`/sessions/${r.id}`);
+      navigate(`/sessions/${r.id}${!id && shareAfterSave ? "?share=1" : ""}`);
     } catch (e) {
       setError(e);
     } finally {
@@ -131,7 +164,9 @@ export function SessionForm({ id }: { id?: string }): JSX.Element {
   return (
     <>
       <PageHead crumbs={<><Link to="/sessions">Online sessions</Link> / {id ? "Edit" : "New"}</>} title={id ? "Edit session" : "New online session"} />
-      {paper ? (
+      {id && existingRoom ? (
+        <div className="alert info">Paper <span className="mono">{existingRoom.paperPublicId}</span> - {existingRoom.paperTitle}</div>
+      ) : paper ? (
         <div className="alert info">
           Paper <Link to={`/papers/${paper.id}`} className="mono">{paper.publicId}</Link> - {paper.title} ({paper.mcqCount} MCQ, {paper.descriptiveCount} descriptive, {fmtMarks(paper.totalMarks)} marks).
           {!id && paper.status !== "finalised" ? " Creating a session finalises the paper so the test cannot change." : ""}
@@ -152,14 +187,19 @@ export function SessionForm({ id }: { id?: string }): JSX.Element {
           A student's deadline is the earliest of start time + time limit and the closing time. Someone who joins 20 minutes before closing gets 20 minutes. There is no late-join setting.
         </div>
         <div className="grid cols-3">
-          <SelectField label="Access" value={f.accessMode} onChange={(v) => set({ accessMode: v })} options={[{ value: "guest_allowed", label: "Guests allowed (name required)" }, { value: "login_required", label: "Login required" }]} />
-          <SelectField label="Question set" value={f.setMode === "random" ? "random" : f.setCode} onChange={(v) => (v === "random" ? set({ setMode: "random" }) : set({ setMode: "single", setCode: v }))}
-            options={[...(paper?.sets ?? ["A"]).map((s) => ({ value: s, label: `Set ${s} for everyone` })), ...((paper?.sets.length ?? 1) > 1 ? [{ value: "random", label: "Random set per student" }] : [])]} />
-          <TextField label="Attempts per student" type="number" min={1} value={f.maxAttempts} onChange={(v) => set({ maxAttempts: v })} />
+          <SelectField label="Access" value={f.accessMode} disabled={setupLocked} onChange={(v) => set({ accessMode: v })} options={[{ value: "guest_allowed", label: "Guests allowed (name required)" }, { value: "login_required", label: "Login required" }]} />
+          <SelectField label="Question set" value={f.setMode === "random" ? "random" : f.setCode} disabled={setupLocked} onChange={(v) => (v === "random" ? set({ setMode: "random" }) : set({ setMode: "single", setCode: v }))}
+            options={[...sets.map((s) => ({ value: s, label: `Set ${s} for everyone` })), ...(sets.length > 1 ? [{ value: "random", label: "Random set per student" }] : [])]} />
+          <TextField label="Attempts per student" type="number" min={1} value={f.maxAttempts} disabled={setupLocked} onChange={(v) => set({ maxAttempts: v })} />
         </div>
         <div className="grid cols-3">
-          <TextField label="Negative mark per wrong MCQ" type="number" step="0.25" min={0} value={f.negativeMark} onChange={(v) => set({ negativeMark: v })}
-            hint="0 = off. Unanswered questions never lose marks; scores never go below 0." />
+          <div className="stack">
+            <SelectField label="MCQ deductions" value={f.useQuestionDeductions ? "question" : "session"} disabled={setupLocked}
+              options={[{ value: "question", label: "Use paper's question deductions" }, { value: "session", label: "Set a session-wide deduction" }]}
+              onChange={(v) => set({ useQuestionDeductions: v === "question" })} />
+            {!f.useQuestionDeductions ? <TextField label="Deduction per wrong MCQ" type="number" step="0.01" min={0} max={100}
+              value={f.negativeMark} onChange={(v) => set({ negativeMark: v })} disabled={setupLocked} error={fe.negativeMark} hint="0 turns deductions off." /> : null}
+          </div>
           <SelectField label="Show results" value={f.resultsVisibility} onChange={(v) => set({ resultsVisibility: v })}
             options={[{ value: "immediate", label: "Immediately after submission" }, { value: "after_close", label: "After the session closes" }, { value: "never", label: "Never" }]} />
           <div className="field"><span className="label">Options</span>
@@ -170,6 +210,7 @@ export function SessionForm({ id }: { id?: string }): JSX.Element {
         </div>
       </section>
       <div className="row end">
+        {!id && paper?.canShare !== undefined ? <Check label="Set sharing access after saving" checked={shareAfterSave} onChange={setShareAfterSave} /> : null}
         <Link className="btn" to={id ? `/sessions/${id}` : `/papers/${f.paperId}`}>Cancel</Link>
         <Button variant="primary" busy={busy} onClick={() => void save()}>{id ? "Save" : "Create session"}</Button>
       </div>
@@ -182,6 +223,7 @@ export function SessionDetail({ id, monitor }: { id: string; monitor?: boolean }
   const [room, setRoom] = useState<Room | null>(null);
   const [busy, setBusy] = useState("");
   const { toast, confirm } = useUi();
+  const getActions = useResourceActions("rooms");
   useEffect(() => {
     if (r.data) setRoom(r.data);
   }, [r.data]);
@@ -190,6 +232,7 @@ export function SessionDetail({ id, monitor }: { id: string; monitor?: boolean }
   }, 30000, !!room && (room.status === "open" || room.status === "scheduled" || !!monitor));
   if (r.loading && !room) return <Loading />;
   if (r.error || !room) return <ErrorState error={r.error} onRetry={r.reload} />;
+  const { canEdit, canDelete, canGrade } = getActions(room);
   const link = `${window.location.origin}/join/${room.code}`;
   const act = async (label: string, fn: () => Promise<Room>, msg: string): Promise<void> => {
     setBusy(label);
@@ -205,22 +248,27 @@ export function SessionDetail({ id, monitor }: { id: string; monitor?: boolean }
   return (
     <>
       <PageHead crumbs={<><Link to="/sessions">Online sessions</Link> / {room.title}</>} title={<>{room.title} <StatusBadge status={room.status} /></>} actions={<>
-        {room.status === "draft" || room.status === "scheduled" ? (
+        {room.canShare ? <ShareButton key={id} resource="rooms" id={id} /> : null}
+        {canEdit && (room.status === "draft" || room.status === "scheduled") ? (
           <Button variant="primary" icon="play" busy={busy === "open"} onClick={() => void act("open", () => post<Room>(`/rooms/${id}/open`), "Session is open")}>Open now</Button>
         ) : null}
-        {room.status === "open" || room.status === "scheduled" ? (
+        {canEdit && (room.status === "open" || room.status === "scheduled") ? (
           <Button variant="danger" icon="stop" busy={busy === "close"} onClick={async () => {
             if (await confirm({ title: "Close the session now?", message: `${room.counts.writing} student(s) are writing. Their saved answers are submitted automatically.`, confirmLabel: "Close now", danger: true }))
               void act("close", () => post<Room>(`/rooms/${id}/close`), "Session closed; attempts submitted");
           }}>Close now</Button>
         ) : null}
-        {room.status === "closed" ? <Button busy={busy === "arch"} onClick={() => void act("arch", () => post<Room>(`/rooms/${id}/archive`), "Session archived")}>Archive</Button> : null}
-        <Link className="btn" to={`/sessions/${id}/edit`}><Icon name="edit" size={18} /> Settings</Link>
-        {room.status !== "open" ? (
+        {canEdit && room.status === "closed" ? <Button busy={busy === "arch"} onClick={() => void act("arch", () => post<Room>(`/rooms/${id}/archive`), "Session archived")}>Archive</Button> : null}
+        {canEdit ? <Link className="btn" to={`/sessions/${id}/edit`}><Icon name="edit" size={18} /> Edit session</Link> : null}
+        {canDelete && room.status !== "open" ? (
           <Button variant="danger" iconOnly icon="trash" aria-label="Delete session" onClick={async () => {
             if (!(await confirm({ title: "Delete session?", message: "Attempts are kept in the database but the session is hidden.", confirmLabel: "Delete", danger: true }))) return;
-            await del(`/rooms/${id}`);
-            navigate("/sessions");
+            try {
+              await del(`/rooms/${id}`);
+              navigate("/sessions");
+            } catch (e) {
+              toast(errorMessage(e), { tone: "error" });
+            }
           }} />
         ) : null}
       </>} />
@@ -250,7 +298,7 @@ export function SessionDetail({ id, monitor }: { id: string; monitor?: boolean }
             {room.counts.graded} graded. Tab switches recorded: {room.counts.tabSwitches} (informational). Refreshes every 30 seconds while this page is visible.
           </p>
           <div className="row">
-            <Link className="btn" to={`/sessions/${id}/grading`}>Grade descriptive answers</Link>
+            {canGrade ? <Link className="btn" to={`/sessions/${id}/grading`}>Grade descriptive answers</Link> : null}
             <Link className="btn primary" to={`/sessions/${id}/results`}>Results</Link>
           </div>
         </section>
@@ -265,7 +313,7 @@ export function SessionDetail({ id, monitor }: { id: string; monitor?: boolean }
           <dt>Access</dt><dd>{room.accessMode === "guest_allowed" ? "Guests allowed" : "Login required"}</dd>
           <dt>Set</dt><dd>{room.setMode === "random" ? "Random set per student" : `Set ${room.setCode}`}</dd>
           <dt>Attempts</dt><dd>{room.maxAttempts}</dd>
-          <dt>Negative marking</dt><dd>{room.negativeMark > 0 ? `${room.negativeMark} per wrong MCQ` : "Off"}</dd>
+          <dt>Negative marking</dt><dd>{room.useQuestionDeductions ? "Uses question deductions from the paper" : room.negativeMark > 0 ? `${room.negativeMark} per wrong MCQ` : "Off"}</dd>
           <dt>Results</dt><dd>{room.resultsVisibility.replace("_", " ")}{room.showCorrectAnswers ? ", with correct answers" : ""}</dd>
           <dt>Shuffle</dt><dd>{[room.shuffleQuestions && "questions", room.shuffleOptions && "options"].filter(Boolean).join(" and ") || "None"}</dd>
         </dl>

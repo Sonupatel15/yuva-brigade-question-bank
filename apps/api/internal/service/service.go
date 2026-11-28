@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -66,15 +67,15 @@ const (
 	issuer   = "qp-api"
 	audience = "qp-web"
 	// AccessTTL is 6 hours by review decision (spec 9.1).
-	AccessTTL       = 6 * time.Hour
-	RefreshTTL      = 7 * 24 * time.Hour
-	RefreshTTLLong  = 30 * 24 * time.Hour
-	untaggedLabel   = "Untagged (Others)"
+	AccessTTL      = 6 * time.Hour
+	RefreshTTL     = 7 * 24 * time.Hour
+	RefreshTTLLong = 30 * 24 * time.Hour
+	untaggedLabel  = "Untagged (Others)"
 )
 
-func (s *Service) now() time.Time   { return s.Clock.Now() }
-func (s *Service) nowS() string      { return platform.FormatTime(s.Clock.Now()) }
-func ts(t time.Time) string          { return platform.FormatTime(t) }
+func (s *Service) now() time.Time { return s.Clock.Now() }
+func (s *Service) nowS() string   { return platform.FormatTime(s.Clock.Now()) }
+func ts(t time.Time) string       { return platform.FormatTime(t) }
 func tsp(t *time.Time) *string {
 	if t == nil {
 		return nil
@@ -236,7 +237,9 @@ func (s *Service) kickMail() {
 		return
 	}
 	s.afterResponse(func(ctx context.Context) {
-		_, _ = s.Mail.ProcessDue(ctx, 5)
+		if _, err := s.Mail.ProcessDue(ctx, 5); err != nil {
+			slog.Error("process mail outbox", "err", err)
+		}
 	})
 }
 

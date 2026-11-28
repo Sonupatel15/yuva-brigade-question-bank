@@ -260,38 +260,6 @@ func (api *API) routes() {
 		return s.RestoreQuestionVersion(r.Context(), a, r.PathValue("id"), n)
 	})
 
-	// ---------- test data ----------
-	h("GET /api/v1/test-data/{kind}", perm(domain.PermQuestionsView), func(w W, r R, a A) (any, error) {
-		return s.ListTestData(r.Context(), r.PathValue("kind"))
-	})
-	h("POST /api/v1/test-data/{kind}", perm(domain.PermQuestionsEdit), func(w W, r R, a A) (any, error) {
-		var body json.RawMessage
-		if err := decode(r, &body); err != nil {
-			return nil, err
-		}
-		return s.SaveTestData(r.Context(), a, r.PathValue("kind"), "", body)
-	})
-	h("PATCH /api/v1/test-data/{kind}/{id}", perm(domain.PermQuestionsEdit), func(w W, r R, a A) (any, error) {
-		var body json.RawMessage
-		if err := decode(r, &body); err != nil {
-			return nil, err
-		}
-		return s.SaveTestData(r.Context(), a, r.PathValue("kind"), r.PathValue("id"), body)
-	})
-	h("DELETE /api/v1/test-data/{kind}/{id}", perm(domain.PermQuestionsEdit), func(w W, r R, a A) (any, error) {
-		return nil, s.DeleteTestData(r.Context(), a, r.PathValue("kind"), r.PathValue("id"))
-	})
-	h("POST /api/v1/test-data/promote", perm(domain.PermQuestionsEdit), func(w W, r R, a A) (any, error) {
-		var in service.PromoteInput
-		if err := decode(r, &in); err != nil {
-			return nil, err
-		}
-		return s.PromoteTestData(r.Context(), a, in)
-	})
-	h("POST /api/v1/test-data/reset", perm(domain.PermTestDataReset), func(w W, r R, a A) (any, error) {
-		return s.ResetTestData(r.Context(), a)
-	})
-
 	// ---------- imports ----------
 	h("GET /api/v1/imports", perm(domain.PermQuestionsEdit), func(w W, r R, a A) (any, error) {
 		return s.ListImports(r.Context(), q(r, "cursor"), qInt(r, "limit"))
@@ -326,9 +294,31 @@ func (api *API) routes() {
 
 	// ---------- papers ----------
 	papers := perm(domain.PermPapersCreate)
+	h("GET /api/v1/staff-directory", papers, func(w W, r R, a A) (any, error) { return s.StaffDirectory(r.Context(), a) })
+	saveGroup := func(w W, r R, a A) (any, error) {
+		var in service.TeacherGroup
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return nil, s.SaveTeacherGroup(r.Context(), a, r.PathValue("id"), in)
+	}
+	h("POST /api/v1/teacher-groups", perm(domain.PermUsersManage), saveGroup)
+	h("PUT /api/v1/teacher-groups/{id}", perm(domain.PermUsersManage), saveGroup)
+	h("GET /api/v1/staff-shares/{resource}/{id}", papers, func(w W, r R, a A) (any, error) {
+		return s.ListShares(r.Context(), a, r.PathValue("resource"), r.PathValue("id"))
+	})
+	h("PUT /api/v1/staff-shares/{resource}/{id}", papers, func(w W, r R, a A) (any, error) {
+		var in struct {
+			Grants []service.ShareGrant `json:"grants"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return nil, s.SaveShares(r.Context(), a, r.PathValue("resource"), r.PathValue("id"), in.Grants)
+	})
 	h("GET /api/v1/papers", papers, func(w W, r R, a A) (any, error) {
 		return s.ListPapers(r.Context(), a, service.PaperFilter{Q: q(r, "q"), Status: q(r, "status"), CreatedBy: q(r, "createdBy"),
-			From: q(r, "from"), To: q(r, "to"), HasSession: q(r, "hasSession"), SubjectID: q(r, "subject"), Cursor: q(r, "cursor"), Limit: qInt(r, "limit")})
+			From: q(r, "from"), To: q(r, "to"), HasSession: q(r, "hasSession"), SubjectID: q(r, "subject"), Languages: splitFilter(q(r, "language")), Cursor: q(r, "cursor"), Limit: qInt(r, "limit")})
 	})
 	h("POST /api/v1/papers", papers, func(w W, r R, a A) (any, error) {
 		var in service.GenerateInput
@@ -403,25 +393,34 @@ func (api *API) routes() {
 	})
 
 	// ---------- templates and blueprints ----------
-	h("GET /api/v1/templates", perm(domain.PermTemplatesView), func(w W, r R, a A) (any, error) { return s.ListTemplates(r.Context()) })
-	h("POST /api/v1/templates", perm(domain.PermTemplatesManage), func(w W, r R, a A) (any, error) {
+	h("GET /api/v1/templates", perm(domain.PermTemplatesView), func(w W, r R, a A) (any, error) { return s.ListTemplates(r.Context(), a) })
+	h("PUT /api/v1/templates/personal-default", perm(domain.PermTemplatesView), func(w W, r R, a A) (any, error) {
+		var in struct {
+			TemplateID string `json:"templateId"`
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return nil, s.SetPersonalTemplate(r.Context(), a, in.TemplateID)
+	})
+	h("POST /api/v1/templates", papers, func(w W, r R, a A) (any, error) {
 		var in service.TemplateInput
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
 		return s.CreateTemplate(r.Context(), a, in)
 	})
-	h("PATCH /api/v1/templates/{id}", perm(domain.PermTemplatesManage), func(w W, r R, a A) (any, error) {
+	h("PATCH /api/v1/templates/{id}", papers, func(w W, r R, a A) (any, error) {
 		var in service.TemplateInput
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
 		return s.UpdateTemplate(r.Context(), a, r.PathValue("id"), in)
 	})
-	h("DELETE /api/v1/templates/{id}", perm(domain.PermTemplatesManage), func(w W, r R, a A) (any, error) {
+	h("DELETE /api/v1/templates/{id}", papers, func(w W, r R, a A) (any, error) {
 		return nil, s.DeleteTemplate(r.Context(), a, r.PathValue("id"))
 	})
-	h("POST /api/v1/templates/{id}/logo", perm(domain.PermTemplatesManage), func(w W, r R, a A) (any, error) {
+	h("POST /api/v1/templates/{id}/logo", papers, func(w W, r R, a A) (any, error) {
 		var in service.LogoInput
 		if err := decode(r, &in); err != nil {
 			return nil, err
@@ -551,8 +550,9 @@ func (api *API) devMailboxEnabled() bool {
 }
 
 func questionFilter(r *http.Request, deleted bool) service.QuestionFilter {
-	f := service.QuestionFilter{Group: q(r, "type"), Q: q(r, "q"), SubjectID: q(r, "subject"), TopicID: q(r, "topic"), TagID: q(r, "tag"),
-		Untagged: qBool(r, "untagged"), CreatedBy: q(r, "createdBy"), Status: q(r, "status"), Usage: q(r, "usage"), From: q(r, "from"),
+	f := service.QuestionFilter{Group: q(r, "type"), Q: q(r, "q"), SubjectIDs: splitFilter(q(r, "subject")), TopicIDs: splitFilter(q(r, "topic")), TagIDs: splitFilter(q(r, "tag")),
+		Languages: splitFilter(q(r, "language")),
+		Untagged:  qBool(r, "untagged"), CreatedBy: q(r, "createdBy"), Status: q(r, "status"), Usage: q(r, "usage"), From: q(r, "from"),
 		To: q(r, "to"), Sort: q(r, "sort"), Cursor: q(r, "cursor"), Limit: qInt(r, "limit"), Deleted: deleted}
 	for _, d := range strings.Split(q(r, "difficulty"), ",") {
 		if n, err := strconv.Atoi(strings.TrimSpace(d)); err == nil && n >= 1 && n <= 5 {
@@ -568,4 +568,11 @@ func questionFilter(r *http.Request, deleted bool) service.QuestionFilter {
 		f.ExcludeIDs = strings.Split(ex, ",")
 	}
 	return f
+}
+
+func splitFilter(value string) []string {
+	if value == "" {
+		return nil
+	}
+	return strings.Split(value, ",")
 }

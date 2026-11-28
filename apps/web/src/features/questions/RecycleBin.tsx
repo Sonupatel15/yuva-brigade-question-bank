@@ -1,18 +1,19 @@
-import { Button, Empty, ErrorState, Loading, PageHead, useUi } from "../../components/ui";
+import { Button, Empty, ErrorState, Loading, PageHead, Pagination, useUi } from "../../components/ui";
 import { errorMessage, post } from "../../lib/api";
 import { fmtDateTime } from "../../lib/format";
-import { useApi } from "../../lib/hooks";
+import { useCursorPage } from "../../lib/hooks";
 import { Link } from "../../lib/router";
-import type { Page, Question } from "../../lib/types";
+import type { Question } from "../../lib/types";
 import { QuestionStem } from "./QuestionList";
 
 export function RecycleBin(): JSX.Element {
-  const list = useApi<Page<Question>>("/questions/deleted?limit=100");
+  const list = useCursorPage<Question>("/questions/deleted", { limit: 25 });
   const { toast } = useUi();
   return (
     <>
       <PageHead crumbs={<><Link to="/questions">Question bank</Link> / Recycle bin</>} title="Recycle bin" />
       <p className="muted">Deleted questions are never removed from the database. Restore one to use it again. Restore is blocked if an active duplicate was added in the meantime.</p>
+      <Pagination {...list.controls} />
       {list.error ? <ErrorState error={list.error} onRetry={list.reload} /> : null}
       {list.loading && !list.data ? <Loading /> : null}
       {list.data && list.data.items.length === 0 ? (

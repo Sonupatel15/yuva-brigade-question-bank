@@ -24,17 +24,20 @@ const (
 
 // ImportRowResult is the stored per-row outcome (report_json); the Excel report is built from it.
 type ImportRowResult struct {
-	Sheet      string           `json:"sheet"` // mcq | descriptive
-	Row        int              `json:"row"`
-	SlNo       string           `json:"slNo,omitempty"`
-	Status     string           `json:"status"`
-	Stem       string           `json:"stem,omitempty"`
-	Hash       string           `json:"h,omitempty"`
-	ExistingID string           `json:"existingId,omitempty"`
-	InFileRow  int              `json:"inFileRow,omitempty"`
-	Errors     []excel.RowError `json:"errors,omitempty"`
-	Conflict   *AnswerConflict  `json:"conflict,omitempty"`
-	QuestionID string           `json:"questionId,omitempty"`
+	Sheet            string           `json:"sheet"` // mcq | descriptive
+	Row              int              `json:"row"`
+	SlNo             string           `json:"slNo,omitempty"`
+	Status           string           `json:"status"`
+	Stem             string           `json:"stem,omitempty"`
+	Language         string           `json:"language,omitempty"`
+	DetectedLanguage bool             `json:"detectedLanguage,omitempty"`
+	LanguageReview   string           `json:"languageReview,omitempty"`
+	Hash             string           `json:"h,omitempty"`
+	ExistingID       string           `json:"existingId,omitempty"`
+	InFileRow        int              `json:"inFileRow,omitempty"`
+	Errors           []excel.RowError `json:"errors,omitempty"`
+	Conflict         *AnswerConflict  `json:"conflict,omitempty"`
+	QuestionID       string           `json:"questionId,omitempty"`
 }
 
 // AnswerConflict shows both answers for review.
@@ -134,22 +137,33 @@ type ImportChunk struct {
 func (c ImportChunk) size() int { return len(c.MCQ) + len(c.Descriptive) }
 
 type validated struct {
-	sheet string
-	row   int
-	slNo  string
-	q     excel.Question
-	errs  []excel.RowError
+	sheet            string
+	row              int
+	slNo             string
+	q                excel.Question
+	errs             []excel.RowError
+	stem             string
+	detectedLanguage bool
+	languageReview   string
 }
 
 func validateChunk(c ImportChunk) []validated {
 	var out []validated
+	add := func(sheet string, row int, slNo, stem, language string, q excel.Question, errs []excel.RowError) {
+		v := validated{sheet: sheet, row: row, slNo: strings.TrimSpace(slNo), stem: strings.TrimSpace(stem), q: q, errs: errs}
+		if len(errs) == 0 && strings.TrimSpace(language) == "" {
+			v.q.Language, v.languageReview = excel.DetectLanguage(q)
+			v.detectedLanguage = v.languageReview == ""
+		}
+		out = append(out, v)
+	}
 	for _, r := range c.MCQ {
 		q, errs := excel.ValidateMCQ(r)
-		out = append(out, validated{"mcq", r.Row, strings.TrimSpace(r.SlNo), q, errs})
+		add("mcq", r.Row, r.SlNo, r.Question, r.Language, q, errs)
 	}
 	for _, r := range c.Descriptive {
 		q, errs := excel.ValidateDescriptive(r)
-		out = append(out, validated{"descriptive", r.Row, strings.TrimSpace(r.SlNo), q, errs})
+		add("descriptive", r.Row, r.SlNo, r.Question, r.Language, q, errs)
 	}
 	return out
 }
@@ -209,7 +223,8 @@ func (s *Service) ValidateImportChunk(ctx context.Context, a *Actor, batchID str
 		if done[key] {
 			continue // idempotent re-send of the same chunk
 		}
-		res := ImportRowResult{Sheet: v.sheet, Row: v.row, SlNo: v.slNo, Stem: truncate(v.q.Stem, 160)}
+		res := ImportRowResult{Sheet: v.sheet, Row: v.row, SlNo: v.slNo, Stem: truncate(v.stem, 160),
+			Language: v.q.Language, DetectedLanguage: v.detectedLanguage, LanguageReview: v.languageReview}
 		switch {
 		case len(v.errs) > 0:
 			res.Status, res.Errors = RowInvalid, v.errs
@@ -320,11 +335,7 @@ func (s *Service) CommitImportChunk(ctx context.Context, a *Actor, batchID strin
 			rep.Rows[i].Status, rep.Rows[i].ExistingID = RowDuplicate, ex.Str("id") // added meanwhile
 			continue
 		}
-		subj, err := tr.subject(ctx, v.q.Subject)
-		if err != nil {
-			return ImportBatchView{}, err
-		}
-		topic, err := tr.topic(ctx, subj, v.q.Topic)
+		subj, topic, err := tr.classifications(ctx, v.q.Subject, v.q.Topic)
 		if err != nil {
 			return ImportBatchView{}, err
 		}

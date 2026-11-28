@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Question Paper Platform — System Architecture</title>
+  <style>
+    :root{color-scheme:light;--ink:#172e35;--muted:#42606a;--line:#cbdadd;--accent:#075b67}
+    *{box-sizing:border-box}body{margin:0;background:#f4f8f8;color:var(--ink);font:1rem/1.6 system-ui,sans-serif}
+    main{max-width:76rem;margin:auto;padding:clamp(1rem,4vw,3rem)}header{border-bottom:3px solid var(--accent)}
+    h1,h2,h3{line-height:1.2}h1{font-size:clamp(2rem,5vw,3.2rem)}h2{margin-top:0}a{color:var(--accent)}
+    nav,section{background:white;border:1px solid var(--line);border-radius:.7rem;padding:clamp(1rem,3vw,1.8rem);margin-block:1.2rem}
+    nav ul{display:flex;flex-wrap:wrap;gap:.45rem 1.8rem;padding:0;list-style:none}
+    pre{background:#e8f1f3;border-radius:.4rem;padding:1rem;overflow:auto;tab-size:2}code{overflow-wrap:anywhere}pre code{overflow-wrap:normal}
+    .table{overflow:auto}table{width:100%;border-collapse:collapse}th,td{text-align:left;vertical-align:top;padding:.5rem;border-bottom:1px solid var(--line)}
+    .notice{border-left:.25rem solid #926012;background:#fff5da;padding:.7rem 1rem}.diagram{white-space:pre-wrap}
+  </style>
+</head>
+<body>
+<main>
+  <header><p>Question Paper Platform</p><h1>System architecture</h1>
+    <p>An in-place implementation and maintenance reference. The existing stack, role grants, grading rules, and database migrations remain in place.</p></header>
+  <nav aria-label="Contents"><strong>Contents</strong><ul>
+    <li><a href="#stack">Stack and modules</a></li><li><a href="#api">API</a></li><li><a href="#permissions">Permissions</a></li>
+    <li><a href="#data">Data and migrations</a></li><li><a href="#questions">Question and import lifecycle</a></li>
+    <li><a href="#papers">Papers and templates</a></li><li><a href="#exam">Exam lifecycle</a></li>
+    <li><a href="#audit">Audit and maintenance</a></li>
+  </ul></nav>
+  <section id="stack">
+    <h2>1. Stack and module boundaries</h2>
+    <pre class="diagram" aria-label="Application module diagram"><code>React 19 + TypeScript + Vite
+  app/Layout + router + auth + shared UI -> feature routes
+  Excel browser parser -> import API
+  Render-model API -> HTML / DOCX / pdfmake / JSZip
+                 |
+             same-origin HTTP
+                 v
+Go net/http router -> authentication + permission gate
+                 -> workflow services -> domain / excel / dedup / generator
+                                      -> SQL store -> SQLite or D1
+                                      -> file store -> disk or R2
+                                      -> mail outbox -> SMTP or local mock
+Entrypoints: native server | Go/Wasm Worker &amp; cron | qpctl operations CLI</code></pre>
+    <p>Browser features live under <a href="../apps/web/src/features/">web features</a>; shared controls, tokens, breakpoints, responsive tables and focus styles live in <a href="../apps/web/src/components/ui.tsx">shared UI</a> and <a href="../apps/web/src/styles.css">styles</a>. <a href="../apps/api/internal/app/app.go">App assembly</a> injects storage, files, mail, clock, and runtime callbacks. Core business rules are shared by native and Worker entry points; Worker adapters own D1 batching, R2, sockets and scheduling.</p>
+    <p>No frontend or backend framework, database engine, or generation library was replaced. Native SQLite and the D1 path are the documented targets; a PostgreSQL connection branch is not a verified deployment target.</p>
+  </section>
+  <section id="api">
+    <h2>2. Routes and trust boundaries</h2>
+    <p>All routes below are under <code>/api/v1</code>. See <a href="../apps/api/internal/httpapi/routes.go">route registration</a> and <a href="../apps/api/internal/httpapi/httpapi.go">middleware</a> for request structs and exact methods. Services return domain errors; the HTTP layer converts them to error codes and statuses. The public configuration and health responses are not secret stores.</p>
+    <div class="table" tabindex="0" role="region" aria-label="API surface"><table>
+      <thead><tr><th scope="col">Route family</th><th scope="col">Responsibility</th></tr></thead>
+      <tbody>
+      <tr><td><code>GET /config</code>, <code>GET /health</code>, <code>/auth/*</code>, <code>/me</code></td><td>Public configuration/health, sign-in and token rotation, registration, verification, invitations, recovery, forced change, and effective permissions.</td></tr>
+      <tr><td><code>/users</code>, <code>/teacher-groups</code>, <code>/staff-directory</code>, <code>/staff-shares/{resource}/{id}</code></td><td>Account and group operations, staff lookup, authorized resource sharing.</td></tr>
+      <tr><td><code>/questions</code>, <code>/taxonomy</code>, <code>/imports</code></td><td>Search/version/recycle bank records, availability, asynchronous chunked preview and commit, reports and undo.</td></tr>
+      <tr><td><code>/papers</code>, <code>/papers/{id}/render-model</code>, <code>/templates</code>, <code>/blueprints</code></td><td>Build and edit paper snapshots and sets, publish render models, manage branding/defaults, save generation configuration.</td></tr>
+      <tr><td><code>/rooms</code>, <code>/join/{code}</code>, <code>/attempts/{id}</code>, <code>/me/attempts</code></td><td>Room configuration/monitoring, guest or user joins, resume, autosave, submit, grading and result release.</td></tr>
+      <tr><td><code>/settings</code>, <code>/mail-senders</code>, <code>/audit-logs</code></td><td>Administrative settings, operational mail status, and audit events. SMTP credentials and signing secrets are not returned.</td></tr>
+      </tbody>
+    </table></div>
+    <p>Use HTTPS and a single origin. Staff UI capabilities come from <code>/me</code> and per-resource capability flags; API middleware checks identity, role permission, origin and forced password changes, then services check resource access. Guest cookies and resume keys are distinct from staff authentication.</p>
+  </section>
+  <section id="permissions">
+    <h2>3. Role, resource and enforcement matrix</h2>
+    <p>Teacher is the user-facing name for the stored role <code>setter</code>. This matrix describes current enforcement, not a proposed policy. No authorization grants were added or removed. Source: <a href="../apps/api/internal/domain/permissions.go">role permissions</a>, <a href="../apps/api/internal/service/sharing.go">staff access</a>, and the service methods linked below.</p>
+    <div class="table" tabindex="0" role="region" aria-label="Permission verification matrix"><table>
+      <thead><tr><th scope="col">Resource/action</th><th scope="col">Administrator</th><th scope="col">Teacher</th><th scope="col">Student</th><th scope="col">Enforcement / correction</th></tr></thead>
+      <tbody>
+      <tr><td>Users, groups, platform settings, mail status, audit, purge</td><td>Authorized, subject to feature and status gates</td><td>No</td><td>No</td><td>Route permissions, user management and settings services. No change.</td></tr>
+      <tr><td>Question bank and taxonomy</td><td>View, maintain and restore</td><td>View and maintain shared bank; restore own deletions only</td><td>No</td><td><a href="../apps/api/internal/service/questions.go">Question service</a>: <code>questions.view</code>/<code>edit</code>; restore-all or <code>deleted_by</code>. No policy change.</td></tr>
+      <tr><td>Import preview, commit, undo</td><td>Yes</td><td>Yes; batch service does not check creator ownership</td><td>No</td><td><a href="../apps/api/internal/service/imports.go">Import service</a>: <code>questions.edit</code>; undo protects items referenced by a paper. Ownership policy needs confirmation before any restriction.</td></tr>
+      <tr><td>Papers, preview and download</td><td>All staff papers</td><td>Own and shared per grant; edit rights do not grant deletion or sharing</td><td>No</td><td><a href="../apps/api/internal/service/papers.go">Paper service</a> and render route enforce resource access. Dashboard only links to records returned by that API.</td></tr>
+      <tr><td>Templates and logos</td><td>Manage all and platform default</td><td>Use active templates, create own and save personal default; edit own or editable shares, except platform/admin templates</td><td>No template management</td><td><a href="../apps/api/internal/service/templates.go">Template service</a>: protected images and service guards. Presets create ordinary records through the existing route.</td></tr>
+      <tr><td>Rooms and grading</td><td>View, edit, manage and grade all</td><td>Own, or shared view/edit/grade permissions; no deletion/sharing on delegated access</td><td>No management; may join eligible rooms</td><td><a href="../apps/api/internal/service/rooms.go">Room service</a> separates editing and grading. No scoring or result visibility change.</td></tr>
+      <tr><td>Take exam and own results</td><td>Yes when eligible</td><td>Yes when eligible</td><td>Yes when eligible</td><td><a href="../apps/api/internal/service/attempts.go">Attempt service</a> checks ownership or the guest's exact attempt token. Guest entry is allowed only by room policy; results still follow release settings.</td></tr>
+      </tbody>
+    </table></div>
+    <p>The role and access tests include <code>TestStaffSharingAndTemplateDefaults</code>, <code>TestEndToEnd</code>, and <code>staffAccess.test.ts</code>. Do not use client visibility as a substitute for server-side checks.</p>
+  </section>
+  <section id="data">
+    <h2>4. Data relationships and migrations</h2>
+    <pre class="diagram" aria-label="Main data relationships"><code>users ----&lt; refresh_tokens, auth_tokens, audit_logs
+  |  `---- teacher_group_members &gt;---- teacher_groups
+  `------- personal_template_defaults ----&gt; templates ----&lt; papers
+
+import_batches ----&lt; questions ----&lt; question_versions
+                        |--&lt; question_subjects &gt;-- subjects
+                        |--&lt; question_topics   &gt;-- topics
+                        `--&lt; question_tags     &gt;-- tags
+
+papers ----&lt; paper_items (snapshots of bank questions)
+  |  |------&lt; paper_sets (stored question/option order)
+  |  `------&lt; exports (download metadata)
+  `--------&lt; rooms ----&lt; attempts (user or guest; answers, layout, deadline, grades)
+staff_shares maps papers/rooms/templates to a teacher or group.
+mail_senders holds operational state; mail_outbox holds queued jobs.</code></pre>
+    <p>Use the ordered <a href="../db/migrations/">SQL migrations</a>; do not rewrite applied history. Local <a href="../apps/api/internal/store/migrate.go">Migrate</a> records each applied file transactionally in <code>d1_migrations</code>. Hosted D1 uses Wrangler migration tracking. Startup requires schema 8; migrations 0003 and 0004 do not independently set schema versions.</p>
+    <ol>
+      <li><strong>0001:</strong> Core tables, indexes, counters and schema metadata.</li>
+      <li><strong>0002:</strong> Reference settings (difficulty, registration, draft retention and purge defaults).</li>
+      <li><strong>0003:</strong> Drops retired standalone practice tables. Back up first; ordinary bank questions, papers and attempts are not the target.</li>
+      <li><strong>0004:</strong> Converts existing Manager accounts to Teacher and revokes their sessions.</li>
+      <li><strong>0005:</strong> Backfills many-to-many classifications and adds per-question/paper deduction fields while preserving prior session settings.</li>
+      <li><strong>0006:</strong> Adds per-user default templates.</li>
+      <li><strong>0007:</strong> Adds language columns and indexes; existing content defaults to Unspecified.</li>
+      <li><strong>0008:</strong> Adds teacher groups, staff shares and template protection metadata.</li>
+    </ol>
+    <p>This implementation adds no SQL migration. Logo scale is an optional existing-template JSON property and is omitted for historical templates. Schema and migration history were not cleaned up or reset.</p>
+  </section>
+  <section id="questions">
+    <h2>5. Questions and Excel imports</h2>
+    <pre class="diagram" aria-label="Excel import sequence"><code>XLSX/CSV -> browser parser -> create batch (file name and hash)
+  -> validate chunks (100 rows) -> field errors, duplicate groups, language review
+  -> fix and re-upload if needed -> commit valid new rows -> retained report</code></pre>
+    <p>The bank supports single/multiple correct MCQs and descriptive questions. It stores original option order and model answers, versions edits, normalizes matching content for duplicate checks, and supports soft deletion/restoration. Titles and classifications can be entered in the editor; shared labels and scoped taxonomy feed paper generation.</p>
+    <p>Required import fields are the question, difficulty 1–5, and either 2–6 consecutive distinct MCQ options with an answer or a descriptive model answer. Accepted MCQ answer reference formats include option numbers, A–F labels and exact option text. Optional marks use the existing defaults (1 or 5); optional negative marks use zero. No placeholder answers are created. A populated column beyond the option limit is reported rather than silently discarded.</p>
+    <p>An explicit supported language or explicit Unspecified value wins. For missing/empty language, validation and commit use the same lightweight detector. It identifies select regional scripts and common English cues; shared scripts (Hindi/Marathi and Arabic-script Urdu), ambiguous text, and mixed scripts are flagged and left Unspecified unless corrected. It does not translate or rewrite a question. Invalid rows retain their question excerpt and field errors. The review report distinguishes duplicates, in-file repeats, answer conflicts, deleted matches and invalid rows. Correct the workbook and re-upload before committing; the UI explains which rows will be skipped or remain Unspecified. No draft lifecycle was added.</p>
+  </section>
+  <section id="papers">
+    <h2>6. Paper generation, branding and exports</h2>
+    <p>Paper creation supports automatic, manual and mixed selection. Default-scope automatic creation can go from Composition to Review. The existing advanced path retains taxonomy/language filters, pins, difficulty allocation, overrides, sets and shuffling. The quick path calls the same generator and preserves selection and scoring semantics. Review summarizes settings; the generated paper opens its actual preview.</p>
+    <p>The API selects a personal default, platform default, or explicit template as applicable. Five optional starting layouts can be saved through the existing template workflow: Standard Examination, Minimal Question Paper, Formal Academic, Worksheet and Descriptive Examination. They are not preseeded database records. Logos use the existing PNG/JPEG upload controls, preserve aspect ratio, and offer placement and scale. Answer lines support presets and a custom count from 0 to 30. Blueprints retain reusable generation settings independently of template branding.</p>
+    <p>A paper snapshots ordered items, text, options, marks, deductions and language. Sets record order and option mappings so exams and exports use the same structure. Branding is read from the selected template when rendering. Staff preview, print, DOCX and PDF use a common render model. Downloaded keys use distinct number, stem and marks columns with answers under the text. Paper-only formatting remains separate. Browser PDF fonts are bundled; Word may need the matching regional fonts installed to show every script correctly.</p>
+  </section>
+  <section id="exam">
+    <h2>7. Examination lifecycle</h2>
+    <pre class="diagram" aria-label="Examination lifecycle"><code>Kept paper -> session -> open -> authenticated/guest attempt
+  -> server deadline + stable set/order -> local cache + answer autosave
+  -> confirmed submission or timeout -> MCQ score + pending descriptive grading
+  -> results when session policy allows</code></pre>
+    <p>The displayed countdown derives from the stored server deadline plus server clock offset. Refreshing reloads the same deadline; it does not restart the duration. The server remains authoritative for expiry and result release. The player serializes answer saves, waits for the save before manual submit and reports retryable failures. Guests can resume using their resume key under existing rules.</p>
+    <p>The question navigator distinguishes Not visited, Not answered, Answered, Marked for review, and Answered and marked for review via visible symbols and accessible names. Visits and review flags are local to the browser and attempt; submissions only include answers. <strong>Answered and marked questions are graded normally; unanswered marked questions remain unanswered.</strong> The existing exact/partial scoring, deduction precedence, nonnegative aggregate MCQ score, descriptive grading and results visibility are unchanged.</p>
+  </section>
+  <section id="audit">
+    <h2>8. Audit record and maintenance</h2>
+    <div class="table" tabindex="0" role="region" aria-label="Audit findings"><table>
+      <thead><tr><th scope="col">Area</th><th scope="col">Finding and disposition</th></tr></thead>
+      <tbody>
+      <tr><td>Landing, login, account pages, navigation</td><td>Keep role selection, first-login password change, existing breakpoints, dialog patterns and responsive shell. No change to account flows.</td></tr>
+      <tr><td>Dashboard, bank, import, editor, preview</td><td>Dashboard shows distinct loading/error states and clickable paper rows. The editor labels the optional language. Import reports are paginated and include language review. Long preview text can wrap.</td></tr>
+      <tr><td>Templates, generation, print, exam</td><td>Reused existing settings and APIs. Added configurable logo sizing, layout presets, default-scope review, aligned keys and an adaptive navigator with five states.</td></tr>
+      <tr><td>Settings, users, rooms, results and grading</td><td>Existing role checks, ownership and grading retained. Additional accessibility and permissions-policy work is listed separately.</td></tr>
+      <tr><td>Secrets and email</td><td>Staging and production Worker profiles enable password hashing, and the production server refuses to start without it. The local development default is unchanged. Existing plaintext records require a verified migration before launch. SMTP credentials stay in runtime secrets. The legacy admin-only temporary-password response is recorded as a separate approval item; use email recovery where available.</td></tr>
+      <tr><td>Repository cleanup</td><td>Keep forward migrations and test fixtures used by the app. The obsolete schema 1 and 2 down scripts were removed because they do not safely roll back the current schema.</td></tr>
+      <tr><td>CI and Cloudflare</td><td>PR checks build an artifact, not a hosted authenticated environment. Production is gated by CI, an explicit switch and a protected environment. Live Cloudflare, SMTP and recovery checks are owner-dependent.</td></tr>
+      </tbody>
+    </table></div>
+    <pre><code># From the repository root
+pnpm --filter @qpp/web test
+pnpm build:web
+Set-Location apps\api
+go vet ./...
+go test ./...</code></pre>
+    <p>Use a fresh disposable database for the browser walkthrough; it changes accounts and creates bank data, papers and attempts. Keep smoke checks separate from production data. See the <a href="DEPLOYMENT_GUIDE.html">deployment guide</a>, <a href="PROPOSED_ENHANCEMENTS.md">approval register</a> and <a href="ui-ux/DESIGN_SYSTEM.md">design system</a> for workflow and maintenance details.</p>
+  </section>
+</main>
+</body>
+</html>

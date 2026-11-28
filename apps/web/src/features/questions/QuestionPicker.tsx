@@ -1,9 +1,8 @@
-import { useEffect, useState } from "react";
-import { Badge, Button, Difficulty, LoadMore, Loading, Tabs } from "../../components/ui";
-import { get, qs } from "../../lib/api";
+import { useState } from "react";
+import { Badge, Button, Difficulty, ErrorState, Loading, Pagination, Tabs } from "../../components/ui";
 import { fmtMarks } from "../../lib/format";
-import { useDebounced } from "../../lib/hooks";
-import type { Page, Question } from "../../lib/types";
+import { useCursorPage, useDebounced } from "../../lib/hooks";
+import type { Question } from "../../lib/types";
 import { emptyFilter, filterQuery, QuestionFilters, type QFilter } from "./filters";
 
 /** Bank browser with checkboxes, used for manual/mixed papers and "add from bank" (GEN-05, ED-05). */
@@ -16,22 +15,17 @@ export function QuestionPicker({ selected, onToggle, exclude = [], single }: {
   const [tab, setTab] = useState<"mcq" | "descriptive">(single ?? "mcq");
   const [filter, setFilter] = useState<QFilter>(emptyFilter);
   const f = useDebounced(filter, 300);
-  const [page, setPage] = useState<Page<Question> | null>(null);
-  const [busy, setBusy] = useState(false);
   const base = { type: tab, ...filterQuery(f), status: "active", limit: 30, exclude: exclude.slice(0, 40).join(",") };
-  const key = JSON.stringify(base);
-  useEffect(() => {
-    setPage(null);
-    get<Page<Question>>(`/questions${qs(base)}`).then(setPage).catch(() => setPage({ items: [] }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  const { data: page, error, loading, reload, controls } = useCursorPage<Question>("/questions", base);
   return (
     <div>
       {!single ? (
         <Tabs value={tab} onChange={setTab} tabs={[{ value: "mcq", label: "MCQ" }, { value: "descriptive", label: "Descriptive" }]} />
       ) : null}
       <QuestionFilters value={filter} onChange={setFilter} showUsage={false} />
-      {!page ? <Loading /> : null}
+      <Pagination {...controls} />
+      {error ? <ErrorState error={error} onRetry={reload} /> : null}
+      {loading ? <Loading /> : null}
       {page?.items.length === 0 ? <p className="muted">No matching active questions.</p> : null}
       {page?.items.map((q) => (
         <label key={q.id} className="item-row" style={{ cursor: "pointer" }}>
@@ -46,13 +40,6 @@ export function QuestionPicker({ selected, onToggle, exclude = [], single }: {
           </div>
         </label>
       ))}
-      <LoadMore next={page?.nextCursor} busy={busy} onMore={async () => {
-        if (!page?.nextCursor) return;
-        setBusy(true);
-        const next = await get<Page<Question>>(`/questions${qs({ ...base, cursor: page.nextCursor })}`);
-        setPage({ ...next, items: [...page.items, ...next.items] });
-        setBusy(false);
-      }} />
       <Button variant="ghost" size="sm" onClick={() => setFilter(emptyFilter)}>
         Reset filters
       </Button>

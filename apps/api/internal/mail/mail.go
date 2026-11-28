@@ -121,9 +121,49 @@ func (s *Service) SyncSenders(ctx context.Context) error {
 
 // Enqueue returns the statement that queues an email; callers add it to their batch.
 func (s *Service) Enqueue(to, template string, payload map[string]string) store.Stmt {
+	return s.enqueue(platform.NewID(), to, template, payload)
+}
+
+func (s *Service) enqueue(id, to, template string, payload map[string]string) store.Stmt {
 	now := platform.FormatTime(s.Clock.Now())
 	return store.S(`INSERT INTO mail_outbox(id, to_email, template, payload_json, status, attempts, next_attempt_at, created_at)
-		VALUES (?, ?, ?, ?, 'queued', 0, ?, ?)`, platform.NewID(), strings.ToLower(to), template, store.MustJSON(payload), now, now)
+		VALUES (?, ?, ?, ?, 'queued', 0, ?, ?)`, id, strings.ToLower(to), template, store.MustJSON(payload), now, now)
+}
+
+// SendTest queues and attempts only the test message, leaving normal outbox processing alone.
+func (s *Service) SendTest(ctx context.Context, to string) error {
+	id := platform.NewID()
+	if err := s.DB.Batch(ctx, s.enqueue(id, to, "test", map[string]string{})); err != nil {
+		return err
+	}
+	row, err := s.DB.One(ctx, `SELECT id, to_email, template, payload_json, attempts FROM mail_outbox WHERE id = ? AND status = 'queued'`, id)
+	if err != nil {
+		return err
+	}
+	if row != nil {
+		sent, err := s.sendOne(ctx, row)
+		if err != nil || sent {
+			return err
+		}
+	}
+	result, err := s.DB.One(ctx, `SELECT status, last_error FROM mail_outbox WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if result == nil {
+		return errors.New("test email is missing from the outbox")
+	}
+	switch status := result.Str("status"); status {
+	case "sent":
+		return nil
+	case "queued":
+		if reason := result.Str("last_error"); reason != "" {
+			return fmt.Errorf("test email queued for retry: %s", reason)
+		}
+		return errors.New("test email queued; check Mail senders and the next retry")
+	default:
+		return fmt.Errorf("test email status %s: %s", status, result.Str("last_error"))
+	}
 }
 
 func (s *Service) credential(email string) (SenderCredential, bool) {

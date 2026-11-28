@@ -31,16 +31,6 @@ export function SettingsPage(): JSX.Element {
     <>
       <PageHead title="System settings" />
       <section className="card">
-        <h2>Environment (read only)</h2>
-        <dl className="kv">
-          <dt>Environment</dt><dd>{s.appEnv}</dd>
-          <dt>Password hashing</dt><dd>{s.passwordHashingEnabled ? <Badge tone="green">on ({s.passwordScheme})</Badge> : <Badge tone="red">off - passwords stored as readable text</Badge>}</dd>
-          <dt>Email delivery</dt><dd>{s.mailMode === "smtp" ? "SMTP (real emails)" : <Badge tone="amber">mock (emails are not delivered)</Badge>}</dd>
-          <dt>Database writes today</dt><dd>{s.writesToday.toLocaleString()} of {s.writeLimit.toLocaleString()} (free plan) {s.writeWarning ? <Badge tone="red">above 70%</Badge> : null}</dd>
-        </dl>
-        <p className="small muted" style={{ marginTop: 8 }}>Hashing and email mode are environment settings (PASSWORD_HASHING_ENABLED, MAIL_MODE). Change them in the Worker configuration and redeploy; see architecture/setup-and-deployment.</p>
-      </section>
-      <section className="card">
         <h2>Difficulty distribution</h2>
         <p className="small muted">Percentage of questions taken from each difficulty for each paper level. Each row must add up to 100.</p>
         <div className="table-wrap">
@@ -82,7 +72,7 @@ export function SettingsPage(): JSX.Element {
   );
 }
 
-interface SenderView { id: string; email: string; displayName: string; enabled: boolean; dailyLimit: number; sentToday: number; lastUsedAt: string | null; consecutiveFailures: number; cooldownUntil: string | null; lastError: string | null; hasCredential: boolean }
+interface SenderView { id: string; email: string; displayName: string; enabled: boolean; lastUsedAt: string | null; cooldownUntil: string | null; lastError: string | null; hasCredential: boolean }
 
 export function MailSenders(): JSX.Element {
   const d = useApi<{ senders: SenderView[]; outbox: { queued: number; sent: number; failed: number }; mailMode: string }>("/mail-senders");
@@ -106,17 +96,15 @@ export function MailSenders(): JSX.Element {
         <div className="stat"><div className="n">{d.data.outbox.sent}</div><div className="l">Sent</div></div>
         <div className="stat"><div className="n">{d.data.outbox.failed}</div><div className="l">Failed after 5 tries</div></div>
       </div>
-      <p className="small muted">Each email goes through the enabled sender used least recently, skipping senders at their daily limit or in a 15-minute cooldown. Credentials live only in the MAIL_SENDERS secret; add a sender by updating the secret and redeploying.</p>
+      <p className="small muted">This page shows configured sender addresses and delivery status. To add or change an address, update the MAIL_SENDERS secret and redeploy.</p>
       <div className="table-wrap">
         <table className="rtable">
-          <thead><tr><th>Sender</th><th>Status</th><th>Today</th><th>Daily limit</th><th>Last used</th><th>Last error</th><th className="actions" /></tr></thead>
+          <thead><tr><th>Sender</th><th>Status</th><th>Last used</th><th>Last error</th><th className="actions">Actions</th></tr></thead>
           <tbody>
             {d.data.senders.map((s) => (
               <tr key={s.id}>
                 <td data-label="Sender">{s.email}<div className="small muted">{s.displayName}</div></td>
                 <td data-label="Status">{s.enabled ? <Badge tone="green">enabled</Badge> : <Badge tone="red">disabled</Badge>} {s.cooldownUntil && new Date(s.cooldownUntil) > new Date() ? <Badge tone="amber">cooldown</Badge> : null} {!s.hasCredential ? <Badge tone="red">no credential</Badge> : null}</td>
-                <td data-label="Today">{s.sentToday}</td>
-                <td data-label="Daily limit"><input type="number" defaultValue={s.dailyLimit} min={1} max={2000} style={{ width: 90, minHeight: 36 }} aria-label="Daily limit" onBlur={(e) => Number(e.target.value) !== s.dailyLimit && void upd(s.id, { dailyLimit: Number(e.target.value) })} /></td>
                 <td data-label="Last used">{fmtDateTime(s.lastUsedAt)}</td>
                 <td data-label="Last error" className="small">{s.lastError ?? "-"}</td>
                 <td className="actions" data-label="">
