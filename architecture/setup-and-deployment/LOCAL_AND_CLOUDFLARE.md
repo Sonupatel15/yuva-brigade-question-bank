@@ -80,7 +80,7 @@ OpenNext writes `.open-next/`; build it again after changing the Next.js app. Op
    ```
 
    On the first secret upload, Wrangler may prompt to create the Worker if it does not exist. Confirm only if the Worker and account are correct. Supply values through the prompt or stdin, not on the command line. Remove temporary key files after provisioning them. Do not copy secrets into `wrangler.json` or include them in the ZIP.
-4. For a new D1 database only, enable bootstrap with `"BOOTSTRAP_ADMIN": "true"` in the profile's `vars` or, preferably, a `BOOTSTRAP_ADMIN` Worker secret with value `true`. Provide `ADMIN_EMAIL` as a var or secret, and `ADMIN_DEFAULT_PASSWORD` as a secret. Use a unique initial password. Do not reuse the example credentials. Bootstrap does nothing if an administrator already exists.
+4. For a new D1 database only, create admins with a `BOOTSTRAP_ADMINS` Worker secret. This is a JSON list of `{email, password, fullName?, mustChangePassword?}`; see [CLOUDFLARE_RELEASE_GUIDE.md](CLOUDFLARE_RELEASE_GUIDE.md) section 3.2.1. Alternatively, enable the single-admin bootstrap with `"BOOTSTRAP_ADMIN": "true"` in the profile's `vars` or as a `BOOTSTRAP_ADMIN` Worker secret, plus `ADMIN_EMAIL` and an `ADMIN_DEFAULT_PASSWORD` secret. Do not reuse the example credentials. Neither method changes existing accounts.
 5. For an existing installation, take a recovery copy before applying migrations. Deploy once you have reviewed the target and configured its secrets:
 
    ```sh

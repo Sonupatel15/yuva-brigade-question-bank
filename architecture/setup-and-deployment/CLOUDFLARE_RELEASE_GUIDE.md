@@ -26,7 +26,7 @@ The following deployment blockers were fixed in this repository. Push all of the
 | Workflows were in `.github/workflow` (singular) | GitHub ignored them | Moved to `.github/workflows/` |
 | CI deployed to production when `PRODUCTION_DEPLOY_ENABLED == 'false'` | Following the guide ("set it to false") would trigger a broken production deployment | Now deploys only when the variable is `'true'` |
 | `wrangler.preview-migrations.jsonc` was missing | Preview DB could not be migrated | Added, pinned to `qp-preview` |
-| No first administrator | Nobody could sign in on a blank DB | Add `BOOTSTRAP_ADMIN`, `ADMIN_EMAIL`, and `ADMIN_DEFAULT_PASSWORD` as **Cloudflare secrets** in the dashboard, and delete them after the first sign-in. No code change or push is needed |
+| No first administrator | Nobody could sign in on a blank DB | New `BOOTSTRAP_ADMINS` **Cloudflare secret**: a JSON list of admin accounts created at startup, each with its own `mustChangePassword`. The single-admin `BOOTSTRAP_ADMIN` secret still works. No code change or push is needed |
 | Mail supported only "email = SMTP login" | Brevo, SendGrid, Resend, and Mailjet could not be used | `MAIL_SENDERS` entries accept an optional `username` |
 
 **Recommended deployment owner:** Cloudflare **Workers Builds** connected to GitHub. Keep GitHub Actions only for checks; leave `PRODUCTION_DEPLOY_ENABLED` unset. Do not enable a second production deployer on `main`.
@@ -84,9 +84,10 @@ Add every secret in the dashboard: **Workers & Pages → `qp-platform` → Setti
 |---|---|---|
 | `JWT_PRIVATE_KEY_CURRENT` | Always | Signing key, format `kid:base64url-seed`. Create it once on your PC with `pnpm cli keys generate --out ../qp-live-jwt.key` (local only; it does not contact Cloudflare), open the file, and paste its single line. Keep it unchanged afterwards; changing it signs everyone out |
 | `MAIL_SENDERS` | Always | JSON array of senders (section 3.3) |
-| `BOOTSTRAP_ADMIN` | First setup only | `true` creates the first admin if none exists; it does nothing otherwise |
-| `ADMIN_EMAIL` | First setup only | Admin sign-in email |
-| `ADMIN_DEFAULT_PASSWORD` | First setup only | Temporary first password, 6–14 characters and not common. You must change it at first sign-in. **Not** a Google password |
+| `BOOTSTRAP_ADMINS` | Recommended | JSON list of admin accounts to create (section 3.2.1). Each is created once if no active account has that email; existing accounts are never changed |
+| `BOOTSTRAP_ADMIN` | Alternative single-admin setup | `true` creates one admin from `ADMIN_EMAIL`/`ADMIN_DEFAULT_PASSWORD` if no admin exists, with a forced password change. Not needed when you use `BOOTSTRAP_ADMINS` |
+| `ADMIN_EMAIL` | Only with `BOOTSTRAP_ADMIN` | Admin sign-in email |
+| `ADMIN_DEFAULT_PASSWORD` | Only with `BOOTSTRAP_ADMIN` | Temporary first password, 6–14 characters and not common. You must change it at first sign-in. **Not** a Google password |
 | `TURNSTILE_SECRET` (+ `TURNSTILE_SITE_KEY`) | Optional | Only if you use Turnstile; set both |
 | `JWT_PRIVATE_KEY_PREVIOUS` | Optional | Previous key during a planned rotation |
 
@@ -94,13 +95,37 @@ The Workers Builds deploy command checks that the required secret **names** exis
 
 Delete `../qp-live-jwt.key` after you paste it, and keep a copy in a password manager. Never put secret values in `wrangler.json`, Workers Builds **build variables**, `.dev.vars.example`, or GitHub.
 
+#### 3.2.1 Default admin accounts (`BOOTSTRAP_ADMINS`)
+
+Add a secret named `BOOTSTRAP_ADMINS` and paste one line of JSON. Each entry has:
+
+| Field | Required | Meaning |
+|---|---|---|
+| `email` | Yes | Sign-in email |
+| `password` | Yes | Initial password |
+| `fullName` | No | Display name (default `Administrator`) |
+| `mustChangePassword` | No | `false` = sign in directly with no forced change; `true` (default) = must set a new password at first sign-in |
+
+Format for two admins (replace the placeholders with your values in the dashboard only; never commit them):
+
+```json
+[{"email":"<admin-1-email>","password":"<admin-1-password>","fullName":"<Admin 1 name>","mustChangePassword":false},{"email":"<admin-2-email>","password":"<admin-2-password>","fullName":"Administrator","mustChangePassword":false}]
+```
+
+How it behaves:
+
+- The accounts are created at Worker startup, after the D1 migrations, as `admin`, `active`, and email-verified. No email is sent.
+- An account is created only if **no active account** with that email exists. Changing a password later in the app, or editing the secret, never overwrites an existing account. To reset a password, use **Admin → Users → Temp password**.
+- While the secret exists, an admin account that is **deleted** in the app is re-created at the next Worker start. Delete the secret if you do not want that.
+- Initial passwords are not checked against the app's password policy. A user who later changes the password must follow the policy: 6–14 characters and not a common password. Patterns such as `Name@123` are on the common-password list, are easy to guess, and are stored as plain text while hashing is off. Use a stronger initial password, or change it after the first sign-in.
+
 **Where each credential lives:**
 
 | Credential | Where it goes | Where it must **not** go |
 |---|---|---|
 | Sender mailbox App Passwords (16-letter app codes) | Cloudflare → `qp-platform` → Settings → Variables & Secrets → **Production** → secret `MAIL_SENDERS` (JSON, section 3.3) | Any repository file, GitHub secrets, Workers Builds build variables, chat or tickets |
 | Sender mailbox **sign-in** passwords (the Google account passwords) | Only your organization's password manager. **The app never uses them**; do not put them in Cloudflare | Anywhere else |
-| JWT key, admin email, admin first password, bootstrap flag | Cloudflare Worker secrets (table above) | Repository |
+| JWT key, default admin accounts (`BOOTSTRAP_ADMINS`), bootstrap flag | Cloudflare Worker secrets (table above) | Repository |
 | Cloudflare API token for Workers Builds | Cloudflare → Settings → Build → API token | Repository |
 | The same values for **local** development | `.dev.vars` on your PC (`MAIL_SENDERS='[...]'` in single quotes, `MAIL_MODE=smtp`). It is ignored by Git | Repository |
 
@@ -186,7 +211,7 @@ Do not switch it back to `"false"` after enabling it. Existing hashes keep worki
 ### 4.1 First deployment from the dashboard (one time, no terminal)
 
 1. **Create the Worker:** [Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages) → **Create** → **Workers** → **Start with Hello World** → name it exactly `qp-platform` → **Deploy**. This creates a placeholder at `https://qp-platform.sonupatel.workers.dev`; the first build replaces it.
-2. **Add the secrets** from section 3.2 to `qp-platform`, including the three first-setup secrets.
+2. **Add the secrets** from section 3.2 to `qp-platform`: `JWT_PRIVATE_KEY_CURRENT`, `MAIL_SENDERS`, and `BOOTSTRAP_ADMINS` (default admin accounts).
 3. **Create the build API token** (4.2) and **connect the repository** (4.3). Saving the build settings starts the first build. You can also start one with **Deployments → Builds → Retry build**, or by pushing to `main`.
 4. The deploy command checks the config and secret names, applies the D1 migrations to `qp-workers-dev`, and deploys. Follow progress in **Deployments → Builds → View build**.
 
@@ -246,9 +271,9 @@ Previews use mock mail, so emails are not sent and email links point to `https:/
 ## 6. Post-deploy checks and first sign-in
 
 1. Open `https://qp-platform.sonupatel.workers.dev/api/v1/health`. Expected: `status=ok`, `database=ok`, `schemaVersion >= minSchemaVersion`, and `password_hashing=false` (until you enable it).
-2. Sign in with the `ADMIN_EMAIL` and `ADMIN_DEFAULT_PASSWORD` secret values, then set a new password.
+2. Sign in with an account from `BOOTSTRAP_ADMINS`. Accounts with `mustChangePassword: false` open the app directly. If you used the single-admin `BOOTSTRAP_ADMIN` path instead, sign in with `ADMIN_EMAIL`/`ADMIN_DEFAULT_PASSWORD` and set a new password.
 3. **Admin → Settings:** turn off self-registration. Test mail: in **Admin → Users → Create user**, uncheck the temporary-password option to send an invitation to a test mailbox you own. Confirm that it arrives and the link opens `https://qp-platform.sonupatel.workers.dev`. If it does not arrive, check **Admin → Email senders** for the sender status, outbox counts, and last error.
-4. In the dashboard (**`qp-platform` → Settings → Variables and Secrets**), delete the `BOOTSTRAP_ADMIN`, `ADMIN_DEFAULT_PASSWORD`, and `ADMIN_EMAIL` secrets. No push or terminal command is needed.
+4. If you used `BOOTSTRAP_ADMIN`, delete the `BOOTSTRAP_ADMIN`, `ADMIN_DEFAULT_PASSWORD`, and `ADMIN_EMAIL` secrets in the dashboard (**`qp-platform` → Settings → Variables and Secrets**). Keeping `BOOTSTRAP_ADMINS` is safe because it never overwrites accounts. Delete it if you do not want deleted admins to be re-created. No push or terminal command is needed.
 
 | Symptom | Check first |
 |---|---|
@@ -256,6 +281,7 @@ Previews use mock mail, so emails are not sent and email links point to `https:/
 | `MAIL_SENDERS must be a JSON list ...` | The secret must be valid JSON in one line with `[` `]` and straight quotes |
 | `Add the Worker secret ... in Cloudflare` during the build | Add the named secret to `qp-platform` under Production, not Previews, then **Retry build** |
 | `Cannot read the secrets of Worker qp-platform` | Create the Worker first (4.1 step 1), and check that the build token is for the correct account |
+| `BOOTSTRAP_ADMINS must be a JSON list ...` (503) | The secret must be one line of valid JSON with `[` `]`, straight quotes, and `email` and `password` in each entry |
 | `BOOTSTRAP_ADMIN requires a valid ADMIN_EMAIL ...` | Add the `ADMIN_EMAIL` and `ADMIN_DEFAULT_PASSWORD` secrets, or delete the `BOOTSTRAP_ADMIN` secret |
 | Build cannot apply migrations / `Authentication error [code: 10000]` | Token from 4.2 has **D1 Edit** on the correct account |
 | Sender shows *SMTP authentication failed* and is disabled | Wrong App Password or `username`. Fix the `MAIL_SENDERS` secret, then re-enable the sender with **Enable** / **Clear error** in **Admin → Email senders** (it is not re-enabled automatically) |

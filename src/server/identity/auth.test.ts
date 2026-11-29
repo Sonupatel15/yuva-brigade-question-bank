@@ -5,7 +5,7 @@ import { createRuntime } from "../app.ts";
 import { getConfig } from "../config.ts";
 import type { Env } from "../core.ts";
 import { openSQLite } from "../sqlite.ts";
-import { bootstrapAdmin, generateKey, migratePasswords, seedUsers } from "./index.ts";
+import { bootstrapAdmin, bootstrapAdmins, generateKey, migratePasswords, seedUsers } from "./index.ts";
 import { hashPassword, issueToken, passwordPolicy, readToken, verifyPassword } from "./crypto.ts";
 
 const hashConfig = { PASSWORD_HASHING_ENABLED: "true", PASSWORD_SCHEME: "pbkdf2_sha256", PBKDF2_ITERATIONS: "1000" };
@@ -152,6 +152,23 @@ test("registration, resend/verification, refresh reuse, reset, lockout and logou
   await expectStatus(await c.request("POST", "/auth/logout"), 204);
   assert.equal(c.jar.size, 0);
   await expectStatus(await c.request("GET", "/me"), 401, "unauthenticated");
+});
+
+test("BOOTSTRAP_ADMINS creates admins once, honours mustChangePassword and never overwrites existing users", async (t) => {
+  const { runtime, client } = await fixture(t);
+  const list = JSON.stringify([
+    { email: "Owner@Example.test", password: "Owner#2026", fullName: "Owner", mustChangePassword: false },
+    { email: "second@example.test", password: "Second#2026" },
+  ]);
+  assert.deepEqual(await bootstrapAdmins(runtime.system, list), ["owner@example.test: created", "second@example.test: created"]);
+  const changed = JSON.stringify([{ email: "owner@example.test", password: "Other#2026", mustChangePassword: false }]);
+  assert.deepEqual(await bootstrapAdmins(runtime.system, changed), ["owner@example.test: exists"]);
+  const owner = await expectStatus(await client().request("POST", "/auth/login", { email: "owner@example.test", password: "Owner#2026" }), 200);
+  assert.equal(owner.mustChangePassword, false);
+  assert.equal(owner.role, "admin");
+  const second = await expectStatus(await client().request("POST", "/auth/login", { email: "second@example.test", password: "Second#2026" }), 200);
+  assert.equal(second.mustChangePassword, true);
+  await assert.rejects(bootstrapAdmins(runtime.system, "[{\"email\":\"x\"}]"), /BOOTSTRAP_ADMINS must be a JSON list/);
 });
 
 test("admin bootstrap and account changes preserve permissions, invitation, statuses, and revocation", async (t) => {
