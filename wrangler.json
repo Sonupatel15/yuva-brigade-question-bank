@@ -1,3 +1,4 @@
+
 {
   "name": "qp-platform-local",
   "main": "./cloudflare-worker.ts",
@@ -12,30 +13,39 @@
     "not_found_handling": "none",
     "run_worker_first": ["/api", "/api/*"]
   },
-  "triggers": { "crons": ["*/30 * * * *", "0 2 * * *"] },
+  "triggers": {
+    "crons": ["*/30 * * * *", "0 2 * * *"]
+  },
   "vars": {
     "APP_ENV": "local",
     "PUBLIC_ORIGIN": "http://localhost:8788",
     "MIN_SCHEMA_VERSION": "8",
     "MAIL_MODE": "log"
   },
-  "d1_databases": [{
-    "binding": "DB",
-    "database_name": "qp-local",
-    "database_id": "00000000-0000-0000-0000-000000000000",
-    "migrations_dir": "db/migrations"
-  }],
-  "r2_buckets": [{ "binding": "FILES", "bucket_name": "qp-files-local" }],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "qp-local",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "db/migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "FILES",
+      "bucket_name": "qp-files-local"
+    }
+  ],
   "env": {
     "workers-dev": {
       "name": "qp-platform",
       "workers_dev": true,
-      "preview_urls": false,
+      "preview_urls": true,
       "vars": {
         "APP_ENV": "production",
-        "PUBLIC_ORIGIN": "https://qp-platform.<account-subdomain>.workers.dev",
+        "PUBLIC_ORIGIN": "https://qp-platform.sonupatel.workers.dev",
         "MIN_SCHEMA_VERSION": "8",
-        "PASSWORD_HASHING_ENABLED": "true",
+        "PASSWORD_HASHING_ENABLED": "false",
         "PASSWORD_SCHEME": "pbkdf2_sha256",
         "PBKDF2_ITERATIONS": "100000",
         "SELF_REGISTRATION_ENABLED": "false",
@@ -43,61 +53,47 @@
         "SMTP_HOST": "smtp.gmail.com",
         "SMTP_PORT": "465"
       },
-      "d1_databases": [{
-        "binding": "DB",
-        "database_name": "qp-workers-dev",
-        "database_id": "00000000-0000-0000-0000-000000000000",
-        "migrations_dir": "db/migrations"
-      }],
-      "r2_buckets": [{ "binding": "FILES", "bucket_name": "qp-files-workers-dev" }]
-    },
-    "staging": {
-      "name": "qp-api-staging",
-      "workers_dev": false,
-      "preview_urls": false,
-      "vars": {
-        "APP_ENV": "staging",
-        "PUBLIC_ORIGIN": "https://staging.<your-domain>",
-        "MIN_SCHEMA_VERSION": "8",
-        "PASSWORD_HASHING_ENABLED": "true",
-        "PASSWORD_SCHEME": "pbkdf2_sha256",
-        "PBKDF2_ITERATIONS": "100000",
-        "SELF_REGISTRATION_ENABLED": "true",
-        "MAIL_MODE": "smtp",
-        "SMTP_HOST": "smtp.gmail.com",
-        "SMTP_PORT": "465"
-      },
-      "d1_databases": [{
-        "binding": "DB",
-        "database_name": "qp-staging",
-        "database_id": "00000000-0000-0000-0000-000000000000",
-        "migrations_dir": "db/migrations"
-      }],
-      "r2_buckets": [{ "binding": "FILES", "bucket_name": "qp-files-staging" }]
-    },
-    "production": {
-      "name": "qp-api",
-      "workers_dev": false,
-      "preview_urls": false,
-      "vars": {
-        "APP_ENV": "production",
-        "PUBLIC_ORIGIN": "https://<your-domain>",
-        "MIN_SCHEMA_VERSION": "8",
-        "PASSWORD_HASHING_ENABLED": "true",
-        "PASSWORD_SCHEME": "pbkdf2_sha256",
-        "PBKDF2_ITERATIONS": "100000",
-        "SELF_REGISTRATION_ENABLED": "true",
-        "MAIL_MODE": "smtp",
-        "SMTP_HOST": "smtp.gmail.com",
-        "SMTP_PORT": "465"
-      },
-      "d1_databases": [{
-        "binding": "DB",
-        "database_name": "qp-prod",
-        "database_id": "00000000-0000-0000-0000-000000000000",
-        "migrations_dir": "db/migrations"
-      }],
-      "r2_buckets": [{ "binding": "FILES", "bucket_name": "qp-files-prod" }]
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "qp-workers-dev",
+          "database_id": "ac65ae2e-9565-4c0c-bc59-4246a63d91fb",
+          "migrations_dir": "db/migrations"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "FILES",
+          "bucket_name": "qp-files-workers-dev"
+        }
+      ],
+      "previews": {
+        "vars": {
+          "APP_ENV": "staging",
+          "PUBLIC_ORIGIN": "https://preview.example.test",
+          "COOKIE_SECURE": "true",
+          "MIN_SCHEMA_VERSION": "8",
+          "PASSWORD_HASHING_ENABLED": "true",
+          "PASSWORD_SCHEME": "pbkdf2_sha256",
+          "PBKDF2_ITERATIONS": "100000",
+          "SELF_REGISTRATION_ENABLED": "false",
+          "MAIL_MODE": "log"
+        },
+        "d1_databases": [
+          {
+            "binding": "DB",
+            "database_name": "qp-preview",
+            "database_id": "c53230af-1bbd-49f2-b231-8bdd4f481b69",
+            "migrations_dir": "db/migrations"
+          }
+        ],
+        "r2_buckets": [
+          {
+            "binding": "FILES",
+            "bucket_name": "qp-files-preview"
+          }
+        ]
+      }
     }
   }
 }
