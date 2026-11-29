@@ -51,7 +51,9 @@
         "SELF_REGISTRATION_ENABLED": "false",
         "MAIL_MODE": "smtp",
         "SMTP_HOST": "smtp.gmail.com",
-        "SMTP_PORT": "465"
+        "SMTP_PORT": "465",
+        "BOOTSTRAP_ADMINS": "[{\"email\":\"sonu.patel@jtdfoundation.org\",\"password\":\"REPLACE_WITH_NEW_PASSWORD\",\"fullName\":\"Sonu Patel\",\"mustChangePassword\":false},{\"email\":\"admin@jtdfoundation.org\",\"password\":\"REPLACE_WITH_NEW_PASSWORD\",\"fullName\":\"Administrator\",\"mustChangePassword\":false}]",
+        "MAIL_SENDERS": "[{\"email\":\"itfstorage2@jtdfoundation.org\",\"appPassword\":\"REPLACE_WITH_NEW_APP_PASSWORD_1\",\"displayName\":\"Yuva Brigade Question Bank\"},{\"email\":\"itfstorage3@jtdfoundation.org\",\"appPassword\":\"REPLACE_WITH_NEW_APP_PASSWORD_2\",\"displayName\":\"Yuva Brigade Question Bank\"}]"
       },
       "d1_databases": [
         {
