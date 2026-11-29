@@ -36,194 +36,490 @@ footer { padding-block:0 2rem; }
 <header><p>Yuva Brigade Question Bank &middot; Release runbook</p></header>
 <main>
 <nav aria-label="Guide sections"><strong>On this page</strong><ol>
-<li><a href="#1-what-is-on-github-now">1. What is on GitHub now</a></li>
+<li><a href="#1-your-values-and-repository-status">1. Your values and repository status</a></li>
 <li><a href="#2-create-the-cloudflare-resources">2. Create the Cloudflare resources</a></li>
 <li><a href="#3-configure-runtime-variables-and-secrets">3. Configure runtime variables and secrets</a></li>
 <li><a href="#4-connect-github-and-automate-live-deploys">4. Connect GitHub and automate live deploys</a></li>
 <li><a href="#5-turn-on-temporary-pull-request-urls">5. Turn on temporary pull request URLs</a></li>
-<li><a href="#6-required-file-changes-and-post-deploy-checks">6. Required file changes and post-deploy checks</a></li>
+<li><a href="#6-post-deploy-checks-and-first-sign-in">6. Post-deploy checks and first sign-in</a></li>
 </ol></nav>
 <article>
-<h1>Deploy the Yuva Brigade Question Bank from GitHub</h1>
+<h1 id="deploy-the-yuva-brigade-question-bank-from-github">Deploy the Yuva Brigade Question Bank from GitHub</h1>
 <p><strong>Goal:</strong> A push to <code>main</code> deploys the Next.js app and API to one Cloudflare Worker. A pull request from a trusted branch gets a temporary URL backed by test data. Cloudflare stores the app secrets; GitHub stores the code. No ZIP, Pages project, database password, or separate API deployment is needed.</p>
-<h2 id="1-what-is-on-github-now">1. What is on GitHub now</h2>
-<p>Reviewed <a href="https://github.com/Sonupatel15/yuva-brigade-question-bank/tree/71fca487784009d2542cf2e19addde8675ed8ae9">public <code>main</code> at <code>71fca48</code></a>. The root contains the Next.js app, OpenNext adapter, custom Worker, pnpm lockfile, and eight SQLite/D1 migrations. The current <a href="https://github.com/Sonupatel15/yuva-brigade-question-bank/blob/71fca487784009d2542cf2e19addde8675ed8ae9/wrangler.json">Wrangler file</a> still has placeholder HTTPS origins and all-zero D1 IDs. It has no Preview bindings and explicitly disables Preview URLs. GitHub reported <strong>zero registered Actions workflows</strong>: the two YAML files on <code>main</code> are under <code>.github/workflow</code> (singular). The local copy uses <code>.github/workflows</code> (plural); ensure the corrected paths are pushed. Do not copy the workflow wholesale from <code>feature/ui-enhacement</code>: it still references the removed Go and split-app build.</p>
-<p><strong>Recommended deployment owner:</strong> Cloudflare <strong>Workers Builds</strong> connected to GitHub. Keep GitHub Actions for checks; leave <code>PRODUCTION_DEPLOY_ENABLED</code> unset or <code>false</code>. Do not enable a second production deployer on <code>main</code>.</p>
-<h2 id="2-create-the-cloudflare-resources">2. Create the Cloudflare resources</h2>
-<ol>
-<li>
-<p>Sign in to the <a href="https://dash.cloudflare.com/">Cloudflare dashboard</a> and select the target account. Open <a href="https://dash.cloudflare.com/?to=/:account/workers-and-pages">Workers &amp; Pages</a> and enable the account's <code>workers.dev</code> subdomain if it is not already enabled. Record the subdomain Cloudflare shows. The current live Worker name in <code>env.workers-dev</code> is <code>qp-platform</code>, so its URL is <code>https://qp-platform.&lt;account-subdomain&gt;.workers.dev</code>. Do not substitute <code>qp-platform-local</code> (that is the local profile). If you choose a different Worker name, update both the profile name and <code>PUBLIC_ORIGIN</code>.</p>
-</li>
-<li>
-<p>Open <a href="https://dash.cloudflare.com/?to=/:account/workers/d1">D1 SQL Database</a> → <strong>Create database</strong>. Create the following databases in the same account as the Worker:</p>
+<h2 id="1-your-values-and-repository-status">1. Your values and repository status</h2>
+<p>These values are already in the repository. Use them exactly as shown in the following steps.</p>
 <div class="table-scroll" tabindex="0" role="region" aria-label="Configuration table"><table>
 <thead>
 <tr>
-<th>Field</th>
-<th>Live app</th>
-<th>Pull requests</th>
+<th>Item</th>
+<th>Value</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Name</td>
-<td><code>qp-workers-dev</code></td>
-<td><code>qp-preview</code></td>
+<td>Cloudflare <code>workers.dev</code> subdomain</td>
+<td><code>sonupatel</code></td>
 </tr>
 <tr>
-<td>Data location</td>
-<td>Automatic, or an optional Asia-Pacific (<code>apac</code>) hint if most writes are from Asia</td>
-<td>Same as live for comparable tests</td>
+<td>Worker name (<code>env.workers-dev.name</code>)</td>
+<td><code>qp-platform</code></td>
 </tr>
 <tr>
-<td>Jurisdiction</td>
-<td>Leave at default unless your organization requires a specific supported jurisdiction</td>
-<td>Follow the same policy; use fake data</td>
+<td>Live URL (<code>PUBLIC_ORIGIN</code>)</td>
+<td><code>https://qp-platform.sonupatel.workers.dev</code></td>
 </tr>
 <tr>
-<td>After creation</td>
-<td>Copy the database UUID into <code>env.workers-dev.d1_databases[0].database_id</code></td>
-<td>Copy its <strong>different</strong> UUID into the Preview configuration and migration file in section 5</td>
+<td>Live D1 database</td>
+<td><code>qp-workers-dev</code> → <code>ac65ae2e-9565-4c0c-bc59-4246a63d91fb</code></td>
+</tr>
+<tr>
+<td>Preview D1 database</td>
+<td><code>qp-preview</code> → <code>c53230af-1bbd-49f2-b231-8bdd4f481b69</code></td>
+</tr>
+<tr>
+<td>Live / Preview R2 bucket</td>
+<td><code>qp-files-workers-dev</code> / <code>qp-files-preview</code></td>
+</tr>
+<tr>
+<td>GitHub repository</td>
+<td><code>Sonupatel15/yuva-brigade-question-bank</code>, branch <code>main</code></td>
 </tr>
 </tbody>
 </table></div>
-<p>A location hint is not a data residency guarantee. Jurisdiction is set at creation; confirm any student-data residency requirement first. D1 has a dashboard page and a UUID, not a public database URL to enter into the app. In the Worker, use the binding name <strong><code>DB</code></strong> and the migration directory <strong><code>db/migrations</code></strong>. Do not upload <code>.data/local.db</code>.</p>
-</li>
-<li>
-<p>Open <a href="https://dash.cloudflare.com/?to=/:account/r2/overview">R2 Object Storage</a> → <strong>Create bucket</strong>. Create <code>qp-files-workers-dev</code> for live and <code>qp-files-preview</code> for PRs. Use the default location unless your organization requires otherwise. Keep public bucket access disabled. The Worker reads the bucket through the <strong><code>FILES</code></strong> binding; no R2 S3 access key, secret key, or public bucket URL is needed.</p>
-</li>
+<p>The following deployment blockers were fixed in this repository. Push all of them. See <a href="FILES_CHANGED.md">FILES_CHANGED.md</a> for the complete list.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Configuration table"><table>
+<thead>
+<tr>
+<th>Problem</th>
+<th>Effect before the fix</th>
+<th>Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>PASSWORD_HASHING_ENABLED</code> was <code>"false"</code>, which the code rejected in production</td>
+<td>The preflight check rejected the deployment, and production startup failed with <code>Production requires password hashing and SMTP</code></td>
+<td>Hashing is now <strong>optional</strong> in production. It stays <code>"false"</code> by choice; see <a href="#34-turning-password-hashing-on-later">section 3.4</a></td>
+</tr>
+<tr>
+<td><code>preview_urls: true</code>, but <code>deploy.ts</code> allowed only <code>false</code></td>
+<td>Every deployment failed in preflight</td>
+<td><code>deploy.ts</code> accepts <code>true</code> for <code>workers-dev</code> only</td>
+</tr>
+<tr>
+<td><code>wrangler.json</code> has only <code>workers-dev</code>, but <code>deploy.ts</code> required <code>staging</code> and <code>production</code> too</td>
+<td>Every deployment failed with <code>expected object, received undefined</code></td>
+<td>Profiles are now optional; missing profiles give a clear error</td>
+</tr>
+<tr>
+<td>Workflows were in <code>.github/workflow</code> (singular)</td>
+<td>GitHub ignored them</td>
+<td>Moved to <code>.github/workflows/</code></td>
+</tr>
+<tr>
+<td>CI deployed to production when <code>PRODUCTION_DEPLOY_ENABLED == 'false'</code></td>
+<td>Following the guide ("set it to false") would trigger a broken production deployment</td>
+<td>Now deploys only when the variable is <code>'true'</code></td>
+</tr>
+<tr>
+<td><code>wrangler.preview-migrations.jsonc</code> was missing</td>
+<td>Preview DB could not be migrated</td>
+<td>Added, pinned to <code>qp-preview</code></td>
+</tr>
+<tr>
+<td>No first administrator</td>
+<td>Nobody could sign in on a blank DB</td>
+<td>Add <code>BOOTSTRAP_ADMIN</code>, <code>ADMIN_EMAIL</code>, and <code>ADMIN_DEFAULT_PASSWORD</code> as <strong>Cloudflare secrets</strong> in the dashboard, and delete them after the first sign-in. No code change or push is needed</td>
+</tr>
+<tr>
+<td>Mail supported only "email = SMTP login"</td>
+<td>Brevo, SendGrid, Resend, and Mailjet could not be used</td>
+<td><code>MAIL_SENDERS</code> entries accept an optional <code>username</code></td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Recommended deployment owner:</strong> Cloudflare <strong>Workers Builds</strong> connected to GitHub. Keep GitHub Actions only for checks; leave <code>PRODUCTION_DEPLOY_ENABLED</code> unset. Do not enable a second production deployer on <code>main</code>.</p>
+<p><strong>No terminal for production.</strong> Everything for production is done in the Cloudflare dashboard and by pushing to GitHub:</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Configuration table"><table>
+<thead>
+<tr>
+<th>What</th>
+<th>Where it comes from</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Code, non-secret settings (<code>wrangler.json</code> vars)</td>
+<td>GitHub <code>main</code> → Workers Builds</td>
+</tr>
+<tr>
+<td>Credentials and one-time settings</td>
+<td>Cloudflare dashboard → <code>qp-platform</code> → <strong>Settings → Variables and Secrets</strong> (type <strong>Secret</strong>). The Worker reads them at runtime; they are never in Git</td>
+</tr>
+<tr>
+<td>D1 migrations (live)</td>
+<td>Applied automatically by the deploy command in every Workers Build</td>
+</tr>
+<tr>
+<td>D1 migrations (Preview)</td>
+<td>Applied automatically by the Preview command (<code>pnpm cloudflare:preview</code>)</td>
+</tr>
+<tr>
+<td>Local development</td>
+<td><code>.dev.vars</code> on your PC (copy of <code>.dev.vars.example</code>), never committed</td>
+</tr>
+</tbody>
+</table></div>
+<p>The only command you run is on your own PC, to create the JWT signing key (section 3.2). It runs locally and does not connect to Cloudflare.</p>
+<h2 id="2-create-the-cloudflare-resources">2. Create the Cloudflare resources</h2>
+<p>These resources already exist for your account (see section 1). Repeat this section only for a new account.</p>
+<ol>
+<li>Sign in to the <a href="https://dash.cloudflare.com/">Cloudflare dashboard</a>. Open <a href="https://dash.cloudflare.com/?to=/:account/workers-and-pages">Workers &amp; Pages</a> and confirm that the <code>workers.dev</code> subdomain is <code>sonupatel</code>. If you change the Worker name or subdomain, update both <code>env.workers-dev.name</code> and <code>PUBLIC_ORIGIN</code>. The preflight check requires <code>https://&lt;name&gt;.&lt;subdomain&gt;.workers.dev</code> with no trailing slash.</li>
+<li><a href="https://dash.cloudflare.com/?to=/:account/workers/d1">D1 SQL Database</a> → <strong>Create database</strong>: <code>qp-workers-dev</code> (live) and <code>qp-preview</code> (pull requests). Use automatic location, or the <code>apac</code> hint if most users are in India. Copy each UUID into <code>wrangler.json</code>. Live and Preview must use different UUIDs. Do not upload <code>.data/local.db</code>.</li>
+<li><a href="https://dash.cloudflare.com/?to=/:account/r2/overview">R2 Object Storage</a> → <strong>Create bucket</strong>: <code>qp-files-workers-dev</code> and <code>qp-files-preview</code>. Keep public access disabled. No R2 access keys are needed; the Worker uses the <code>FILES</code> binding.</li>
 </ol>
-<p>Optional CLI equivalents after <code>pnpm exec wrangler login</code>:</p>
+<p>Optional CLI equivalent, not needed if you use the dashboard:</p>
 <pre><code class="language-sh">pnpm exec wrangler d1 create qp-workers-dev
 pnpm exec wrangler d1 create qp-preview
 pnpm exec wrangler r2 bucket create qp-files-workers-dev
 pnpm exec wrangler r2 bucket create qp-files-preview
 </code></pre>
 <h2 id="3-configure-runtime-variables-and-secrets">3. Configure runtime variables and secrets</h2>
-<p>Set <strong>non-secret, reproducible</strong> values in the selected <code>env.workers-dev</code> profile in <code>wrangler.json</code>. Deploys take this file as the source of truth for vars and bindings, so do not rely on dashboard-only edits to those fields.</p>
+<h3 id="31-variables-already-in-wranglerjson-envworkers-devvars">3.1 Variables (already in <code>wrangler.json</code>, <code>env.workers-dev.vars</code>)</h3>
+<p>Deployments use <code>wrangler.json</code> as the source of truth for these non-secret values. Change them in Git, not in the dashboard: a <strong>Text</strong> variable added or edited in the dashboard is overwritten or removed by the next deployment. Anything you want to manage in the dashboard must be added as type <strong>Secret</strong> (section 3.2); secrets are kept across deployments.</p>
 <div class="table-scroll" tabindex="0" role="region" aria-label="Configuration table"><table>
 <thead>
 <tr>
-<th>Wrangler field or var</th>
-<th>Live value</th>
+<th>Var</th>
+<th>Value</th>
+<th>Notes</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><code>name</code>, <code>workers_dev</code>, <code>PUBLIC_ORIGIN</code></td>
-<td><code>qp-platform</code>, <code>true</code>, exact HTTPS Worker URL without a trailing slash</td>
+<td><code>APP_ENV</code></td>
+<td><code>production</code></td>
+<td>Requires HTTPS, secure cookies, and SMTP</td>
 </tr>
 <tr>
-<td><code>d1_databases[0]</code>, <code>r2_buckets[0]</code></td>
-<td><code>DB</code> → <code>qp-workers-dev</code> and its real UUID; <code>FILES</code> → <code>qp-files-workers-dev</code></td>
+<td><code>PUBLIC_ORIGIN</code></td>
+<td><code>https://qp-platform.sonupatel.workers.dev</code></td>
+<td>Used in email links</td>
 </tr>
 <tr>
-<td>Static assets</td>
-<td>Keep <code>ASSETS</code> pointing to <code>.open-next/assets</code>; keep API paths Worker-first</td>
+<td><code>MIN_SCHEMA_VERSION</code></td>
+<td><code>"8"</code></td>
+<td>Matches <code>db/migrations/0008_*</code></td>
 </tr>
 <tr>
-<td><code>APP_ENV</code>, <code>MIN_SCHEMA_VERSION</code></td>
-<td><code>production</code>, <code>&quot;8&quot;</code> for this revision</td>
-</tr>
-<tr>
-<td><code>PASSWORD_HASHING_ENABLED</code>, <code>PASSWORD_SCHEME</code>, <code>PBKDF2_ITERATIONS</code></td>
-<td><code>&quot;true&quot;</code>, <code>pbkdf2_sha256</code>, <code>&quot;100000&quot;</code>; leave secure cookies enabled</td>
-</tr>
-<tr>
-<td><code>MAIL_MODE</code>, <code>SMTP_HOST</code>, <code>SMTP_PORT</code></td>
-<td><code>smtp</code>, <code>smtp.gmail.com</code>, <code>&quot;465&quot;</code> (implicit TLS)</td>
+<td><code>PASSWORD_HASHING_ENABLED</code> / <code>PASSWORD_SCHEME</code> / <code>PBKDF2_ITERATIONS</code></td>
+<td><code>"false"</code> / <code>pbkdf2_sha256</code> / <code>"100000"</code></td>
+<td>Off for now; passwords are stored as plain text in D1 (<code>plain$...</code>). Must be exactly <code>"true"</code> or <code>"false"</code>. See section 3.4</td>
 </tr>
 <tr>
 <td><code>SELF_REGISTRATION_ENABLED</code></td>
-<td>Set <code>&quot;false&quot;</code> for launch. <strong>Also turn it off in the app's Admin Settings:</strong> migration <code>0002</code> seeds a database value of <code>true</code>, and the saved value overrides the environment default. Keep the Worker behind an access restriction during initial setup if public signups must be prevented from the first request. Verify the public config afterward.</td>
+<td><code>"false"</code></td>
+<td>Also turn it off in <strong>Admin → Settings</strong>; migration <code>0002</code> saves <code>true</code> in the database, and the saved value takes precedence</td>
 </tr>
 <tr>
-<td><code>BOOTSTRAP_ADMIN</code>, <code>ADMIN_EMAIL</code></td>
-<td>Only for a blank live DB: <code>&quot;true&quot;</code> and an administrator mailbox. This repository is public, so use an organizational alias you are willing to publish, not a private personal email. After first sign-in and password change, remove the bootstrap settings and redeploy.</td>
+<td><code>MAIL_MODE</code> / <code>SMTP_HOST</code> / <code>SMTP_PORT</code></td>
+<td><code>smtp</code> / <code>smtp.gmail.com</code> / <code>"465"</code></td>
+<td>Change <code>SMTP_HOST</code> if you use another provider (section 3.3). Workers can use only port <strong>465</strong></td>
 </tr>
 <tr>
 <td><code>TURNSTILE_SITE_KEY</code></td>
-<td>Optional public site key. Create a widget at <a href="https://dash.cloudflare.com/?to=/:account/turnstile">Cloudflare Turnstile</a>, allow the hostnames where you will actually use it, and pair the site key with the runtime secret below. Leave both unset if Turnstile is not used.</td>
+<td><em>(unset)</em></td>
+<td>Optional. Set it here or as a dashboard secret; <code>TURNSTILE_SECRET</code> must then also be set</td>
 </tr>
 </tbody>
 </table></div>
-<p>Configure these values as <strong>secrets</strong> under <strong>Workers &amp; Pages → <code>qp-platform</code> → Settings → Variables &amp; Secrets → Production</strong>. For the first setup, the CLI commands below also work; Wrangler can prompt to create a draft Worker if it does not exist. Confirm the account and name.</p>
+<h3 id="32-secrets-cloudflare-only-never-in-git">3.2 Secrets (Cloudflare only, never in Git)</h3>
+<p>Add every secret in the dashboard: <strong>Workers &amp; Pages → <code>qp-platform</code> → Settings → Variables and Secrets → Add</strong>. Set <strong>Type</strong> to <strong>Secret</strong>, enter the <strong>Variable name</strong> exactly as shown, paste the value, and click <strong>Deploy</strong>. The Worker must exist first (section 4.1, step 1). Each save creates a new Worker version with the secret, and later Git deployments keep it.</p>
 <div class="table-scroll" tabindex="0" role="region" aria-label="Configuration table"><table>
 <thead>
 <tr>
-<th>Exact name</th>
-<th>Value and how to obtain it</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>JWT_PRIVATE_KEY_CURRENT</code></td>
-<td><strong>Required.</strong> Generate a private Ed25519 key with <code>pnpm cli keys generate --out ../qp-live-jwt.key</code> from the repository root. Paste the generated <code>kid:base64url-seed</code> value into the secret field. Never copy a local or Preview key. Retain the existing live key when redeploying an existing instance.</td>
-</tr>
-<tr>
-<td><code>MAIL_SENDERS</code></td>
-<td><strong>Required.</strong> A JSON array of sender credentials, described below. Put the entire array in one encrypted Worker secret.</td>
-</tr>
-<tr>
-<td><code>ADMIN_DEFAULT_PASSWORD</code></td>
-<td><strong>Temporary, first setup only.</strong> A unique initial admin password that meets the app's password policy (6–14 characters, not a common password). This is not a Gmail password. Delete this secret after the bootstrap flag has been removed and the replacement version has deployed.</td>
-</tr>
-<tr>
-<td><code>TURNSTILE_SECRET</code></td>
-<td>Optional private key from the Turnstile widget. Must be paired with <code>TURNSTILE_SITE_KEY</code> for live.</td>
-</tr>
-<tr>
-<td><code>JWT_PRIVATE_KEY_PREVIOUS</code></td>
-<td>Optional. A previous live signing key during planned rotation. Do not put fresh keys in both slots.</td>
-</tr>
-</tbody>
-</table></div>
-<h3 id="gmail-use-an-app-password-not-a-google-api-key">Gmail: use an App Password, not a Google API key</h3>
-<p>Use a dedicated sender mailbox. Enable <a href="https://myaccount.google.com/security">Google 2-Step Verification</a>, then go to <a href="https://myaccount.google.com/apppasswords">Google App Passwords</a>. Create an App Password for this Worker. Paste the passcode, without the display spaces, into <code>appPassword</code> below. Use the sender's full Gmail or Google Workspace address. The <code>displayName</code> is optional and is shown to recipients. This code uses SMTP username/App Password authentication, not the Gmail API, OAuth client credentials, or your regular Google sign-in password.</p>
-<pre><code class="language-json">[
-  {
-    &quot;email&quot;: &quot;your-sender@gmail.com&quot;,
-    &quot;appPassword&quot;: &quot;&lt;GOOGLE_APP_PASSWORD_WITHOUT_SPACES&gt;&quot;,
-    &quot;displayName&quot;: &quot;Yuva Brigade Question Bank&quot;
-  }
-]
-</code></pre>
-<p>If App Passwords are unavailable due to Google Workspace policy, Advanced Protection, or the account's 2-Step Verification setup, use an approved SMTP provider that supports implicit TLS on port 465 with username/password credentials, or implement an OAuth/email API transport. An API key alone will not make the current Gmail SMTP flow work. Verify actual delivery with an invitation or password reset to a test mailbox before using live accounts.</p>
-<pre><code class="language-sh">pnpm exec wrangler secret put JWT_PRIVATE_KEY_CURRENT --env workers-dev
-pnpm exec wrangler secret put MAIL_SENDERS --env workers-dev
-# Only for first bootstrap:
-pnpm exec wrangler secret put ADMIN_DEFAULT_PASSWORD --env workers-dev
-</code></pre>
-<p>Supply values through prompts or stdin. Remove the temporary key file once stored securely. Never put actual secret values in GitHub files, <code>wrangler.json</code>, Cloudflare <strong>Build</strong> settings, <code>.dev.vars.example</code>, or an archive.</p>
-<h2 id="4-connect-github-and-automate-live-deploys">4. Connect GitHub and automate live deploys</h2>
-<ol>
-<li>
-<p>Push the <code>wrangler.json</code> edits from sections 2–3 and, if you want CI checks, the corrected <code>.github/workflows</code> paths to GitHub. From a clean checkout with Node 22.18+ and pnpm 10, use WSL/Linux or macOS for the one-time setup:</p>
-<pre><code class="language-sh">pnpm install --frozen-lockfile
-pnpm exec wrangler login
-pnpm exec wrangler whoami
-node src/server/deploy.ts --env workers-dev --check-only
-pnpm cloudflare:deploy --env workers-dev --dry-run
-pnpm cloudflare:deploy --env workers-dev
-</code></pre>
-<p>Set the live secrets first as described in section 3. The final command creates/updates the selected Worker and applies the remote migrations. For an existing DB, take a recovery copy before running it. Do not run <code>pnpm setup:local</code> for Cloudflare. Then complete first-login checks in section 6 so the build pipeline starts with the bootstrap settings removed.</p>
-</li>
-<li>
-<p>In <a href="https://dash.cloudflare.com/?to=/:account/workers-and-pages">Workers &amp; Pages</a>, open the existing <code>qp-platform</code> Worker → <strong>Settings → Build</strong> → connect the Git repository. Install and authorize the <a href="https://github.com/apps/cloudflare-workers-and-pages">Cloudflare Workers &amp; Pages GitHub App</a> with <strong>Only select repositories → <code>Sonupatel15/yuva-brigade-question-bank</code></strong>. A GitHub user token is not needed for this integration. The repository owner (or organization's authorized GitHub App manager) must grant the installation access; the person connecting it must also authorize their GitHub account.</p>
-</li>
-<li>
-<p>Set the build fields as follows. Keep Preview Builds off initially; section 5 enables them after isolation is configured.</p>
-<div class="table-scroll" tabindex="0" role="region" aria-label="Configuration table"><table>
-<thead>
-<tr>
-<th>Workers Builds field</th>
+<th>Secret name</th>
+<th>When</th>
 <th>Value</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Repository / root / production branch</td>
-<td><code>Sonupatel15/yuva-brigade-question-bank</code> / leave root blank (repository root) / <code>main</code></td>
+<td><code>JWT_PRIVATE_KEY_CURRENT</code></td>
+<td>Always</td>
+<td>Signing key, format <code>kid:base64url-seed</code>. Create it once on your PC with <code>pnpm cli keys generate --out ../qp-live-jwt.key</code> (local only; it does not contact Cloudflare), open the file, and paste its single line. Keep it unchanged afterwards; changing it signs everyone out</td>
+</tr>
+<tr>
+<td><code>MAIL_SENDERS</code></td>
+<td>Always</td>
+<td>JSON array of senders (section 3.3)</td>
+</tr>
+<tr>
+<td><code>BOOTSTRAP_ADMIN</code></td>
+<td>First setup only</td>
+<td><code>true</code> creates the first admin if none exists; it does nothing otherwise</td>
+</tr>
+<tr>
+<td><code>ADMIN_EMAIL</code></td>
+<td>First setup only</td>
+<td>Admin sign-in email</td>
+</tr>
+<tr>
+<td><code>ADMIN_DEFAULT_PASSWORD</code></td>
+<td>First setup only</td>
+<td>Temporary first password, 6–14 characters and not common. You must change it at first sign-in. <strong>Not</strong> a Google password</td>
+</tr>
+<tr>
+<td><code>TURNSTILE_SECRET</code> (+ <code>TURNSTILE_SITE_KEY</code>)</td>
+<td>Optional</td>
+<td>Only if you use Turnstile; set both</td>
+</tr>
+<tr>
+<td><code>JWT_PRIVATE_KEY_PREVIOUS</code></td>
+<td>Optional</td>
+<td>Previous key during a planned rotation</td>
+</tr>
+</tbody>
+</table></div>
+<p>The Workers Builds deploy command checks that the required secret <strong>names</strong> exist in Cloudflare before it deploys. It cannot read their values. If one is missing, the build stops with <code>Add the Worker secret ... in Cloudflare</code>.</p>
+<p>Delete <code>../qp-live-jwt.key</code> after you paste it, and keep a copy in a password manager. Never put secret values in <code>wrangler.json</code>, Workers Builds <strong>build variables</strong>, <code>.dev.vars.example</code>, or GitHub.</p>
+<p><strong>Where each credential lives:</strong></p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Configuration table"><table>
+<thead>
+<tr>
+<th>Credential</th>
+<th>Where it goes</th>
+<th>Where it must <strong>not</strong> go</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Sender mailbox App Passwords (16-letter app codes)</td>
+<td>Cloudflare → <code>qp-platform</code> → Settings → Variables &amp; Secrets → <strong>Production</strong> → secret <code>MAIL_SENDERS</code> (JSON, section 3.3)</td>
+<td>Any repository file, GitHub secrets, Workers Builds build variables, chat or tickets</td>
+</tr>
+<tr>
+<td>Sender mailbox <strong>sign-in</strong> passwords (the Google account passwords)</td>
+<td>Only your organization's password manager. <strong>The app never uses them</strong>; do not put them in Cloudflare</td>
+<td>Anywhere else</td>
+</tr>
+<tr>
+<td>JWT key, admin email, admin first password, bootstrap flag</td>
+<td>Cloudflare Worker secrets (table above)</td>
+<td>Repository</td>
+</tr>
+<tr>
+<td>Cloudflare API token for Workers Builds</td>
+<td>Cloudflare → Settings → Build → API token</td>
+<td>Repository</td>
+</tr>
+<tr>
+<td>The same values for <strong>local</strong> development</td>
+<td><code>.dev.vars</code> on your PC (<code>MAIL_SENDERS='[...]'</code> in single quotes, <code>MAIL_MODE=smtp</code>). It is ignored by Git</td>
+<td>Repository</td>
+</tr>
+</tbody>
+</table></div>
+<p>If an App Password or sign-in password has been shared in plain text (chat, email, documents), revoke it at <a href="https://myaccount.google.com/apppasswords">myaccount.google.com/apppasswords</a> while signed in as that sender, create a new one, and change the account sign-in password.</p>
+<h3 id="33-mail-choose-one-smtp-option">3.3 Mail: choose one SMTP option</h3>
+<p>The app sends invitation, email verification, and password reset emails over <strong>SMTP with implicit TLS on port 465</strong> (Cloudflare Workers cannot use 25 or 587 STARTTLS). <code>MAIL_SENDERS</code> format:</p>
+<pre><code class="language-json">[{ &quot;email&quot;: &quot;&lt;from-address&gt;&quot;, &quot;username&quot;: &quot;&lt;smtp-login, optional&gt;&quot;, &quot;appPassword&quot;: &quot;&lt;smtp-password-or-key&gt;&quot;, &quot;displayName&quot;: &quot;Yuva Brigade Question Bank&quot; }]
+</code></pre>
+<p><code>username</code> defaults to <code>email</code>. Set it only when the provider gives you a separate SMTP login. All senders use the same <code>SMTP_HOST</code>.</p>
+<p><strong>Two or more senders (recommended):</strong> list several mailboxes in the array. The app rotates between them (least-recently-used first), respects each sender's daily limit, and if one fails authentication it disables that sender and uses the others. For two Google Workspace senders on your organization domain, with <code>SMTP_HOST=smtp.gmail.com</code>:</p>
+<pre><code class="language-json">[
+  { &quot;email&quot;: &quot;&lt;sender-1&gt;@&lt;your-workspace-domain&gt;&quot;, &quot;appPassword&quot;: &quot;&lt;sender-1 16-letter app code, no spaces&gt;&quot;, &quot;displayName&quot;: &quot;Yuva Brigade Question Bank&quot; },
+  { &quot;email&quot;: &quot;&lt;sender-2&gt;@&lt;your-workspace-domain&gt;&quot;, &quot;appPassword&quot;: &quot;&lt;sender-2 16-letter app code, no spaces&gt;&quot;, &quot;displayName&quot;: &quot;Yuva Brigade Question Bank&quot; }
+]
+</code></pre>
+<p>Google shows the app code in groups such as <code>abcd efgh ijkl mnop</code>; enter it as <code>abcdefghijklmnop</code>. Paste the whole array as the value of the <code>MAIL_SENDERS</code> secret in the dashboard secret field (section 3.2). The App Password name you chose in Google (for example <code>yuva-brigade-question-bank</code>) is only a label and is not used by the app.</p>
+<h4 id="option-a-gmail-app-password-default-free-about-500-emailsday">Option A: Gmail App Password (default, free, about 500 emails/day)</h4>
+<ol>
+<li>Use a dedicated Gmail account, for example a new <code>yuvabrigade.noreply@gmail.com</code>, rather than your personal one.</li>
+<li>Turn on <strong>2-Step Verification</strong> at <a href="https://myaccount.google.com/security">myaccount.google.com/security</a> with a phone number or Google Authenticator. <strong>App Passwords do not appear until 2-Step Verification is on.</strong></li>
+<li>Open <a href="https://myaccount.google.com/apppasswords">myaccount.google.com/apppasswords</a> directly; it is often hidden from the menu. Enter a name such as <code>qp-platform</code>, click <strong>Create</strong>, and copy the 16-letter code <strong>without spaces</strong>.</li>
+<li>Store the secret: <code>[{"email":"yuvabrigade.noreply@gmail.com","appPassword":"abcdefghijklmnop","displayName":"Yuva Brigade Question Bank"}]</code>. Keep <code>SMTP_HOST=smtp.gmail.com</code>.</li>
+</ol>
+<p><strong>If the page says <em>"The setting you are looking for is not available for your account"</em> (the permissions problem):</strong></p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Configuration table"><table>
+<thead>
+<tr>
+<th>Cause</th>
+<th>Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2-Step Verification is off or was enabled only minutes ago</td>
+<td>Turn it on, sign out and back in, then open the App Passwords link again</td>
+</tr>
+<tr>
+<td>2-Step Verification uses <strong>only security keys/passkeys</strong></td>
+<td>Add a phone number or Authenticator as a second step</td>
+</tr>
+<tr>
+<td>Account is in <strong>Advanced Protection</strong></td>
+<td>App Passwords are blocked; use a different Gmail account or Option B</td>
+</tr>
+<tr>
+<td><strong>Google Workspace / school / organization</strong> account (<code>@yourorg.org</code>)</td>
+<td>The Workspace admin must allow it: <strong>Admin console → Security → Authentication → 2-step verification → Allow users to turn on 2-Step Verification</strong>, and <strong>Security → Less secure apps / App passwords</strong> not blocked. If you are not the admin, use a personal Gmail account or Option B</td>
+</tr>
+<tr>
+<td>Account is a child or supervised account (Family Link)</td>
+<td>Use another account</td>
+</tr>
+</tbody>
+</table></div>
+<h4 id="option-b-use-a-transactional-email-provider-if-gmail-is-blocked">Option B: Use a transactional email provider (if Gmail is blocked)</h4>
+<p>Set <code>SMTP_HOST</code> in <code>wrangler.json</code> (commit and push) and the provider's credentials in <code>MAIL_SENDERS</code>. The <code>email</code> address must be a <strong>verified sender</strong> in that provider.</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Configuration table"><table>
+<thead>
+<tr>
+<th>Provider</th>
+<th><code>SMTP_HOST</code></th>
+<th><code>username</code></th>
+<th><code>appPassword</code></th>
+<th>Free tier and notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Brevo</strong> (recommended alternative)</td>
+<td><code>smtp-relay.brevo.com</code></td>
+<td>The SMTP login shown in <strong>Brevo → SMTP &amp; API → SMTP</strong> (looks like <code>xxxx@smtp-brevo.com</code>)</td>
+<td>The <strong>SMTP key</strong> from the same page</td>
+<td>Free 300 emails/day; verify a single sender email; no domain needed</td>
+</tr>
+<tr>
+<td><strong>Mailjet</strong></td>
+<td><code>in-v3.mailjet.com</code></td>
+<td>API key</td>
+<td>Secret key</td>
+<td>Free 200 emails/day; verify the sender address</td>
+</tr>
+<tr>
+<td><strong>Resend</strong></td>
+<td><code>smtp.resend.com</code></td>
+<td><code>resend</code></td>
+<td>API key (<code>re_...</code>)</td>
+<td>Free 100 emails/day; <strong>requires a domain you own</strong> (DNS verification)</td>
+</tr>
+<tr>
+<td><strong>SendGrid</strong></td>
+<td><code>smtp.sendgrid.net</code></td>
+<td><code>apikey</code> (literal)</td>
+<td>API key (<code>SG...</code>)</td>
+<td>Trial only; verify a single sender</td>
+</tr>
+<tr>
+<td><strong>Zoho Mail</strong></td>
+<td><code>smtp.zoho.in</code> (India DC) or <code>smtp.zoho.com</code></td>
+<td>Omit (uses <code>email</code>)</td>
+<td>Zoho app-specific password</td>
+<td>SMTP requires a paid Mail Lite plan</td>
+</tr>
+</tbody>
+</table></div>
+<p>Example (Brevo):</p>
+<pre><code class="language-json">[{&quot;email&quot;:&quot;yuvabrigade.noreply@gmail.com&quot;,&quot;username&quot;:&quot;8a1b2c001@smtp-brevo.com&quot;,&quot;appPassword&quot;:&quot;xsmtpsib-...&quot;,&quot;displayName&quot;:&quot;Yuva Brigade Question Bank&quot;}]
+</code></pre>
+<p>Not usable: Outlook/Hotmail (port 587 only, basic auth disabled), Cloudflare Email Routing <code>send_email</code> (sends only to verified destination addresses, not to arbitrary users), and a Google API key or OAuth client (the code uses SMTP username/password).</p>
+<h4 id="option-c-use-the-app-without-working-email">Option C: Use the app without working email</h4>
+<p><code>MAIL_SENDERS</code> must exist for deployment, but day-to-day use does not depend on email delivery. In <strong>Admin → Users → Create user</strong>, keep <strong>"Set a temporary password instead of emailing an invitation"</strong> checked (or use the <strong>Temp password</strong> button on an existing user) and share the password in person. Emailed invitations, email verification, and "Forgot password" will not reach users until a working sender is configured. Check <strong>Admin → Email senders</strong> (<code>/admin/mail-senders</code>) for each sender's status and last error.</p>
+<h3 id="34-turning-password-hashing-on-later">3.4 Turning password hashing on later</h3>
+<p>Hashing is off by your choice (<code>PASSWORD_HASHING_ENABLED: "false"</code>), so passwords are stored in D1 as plain text (<code>plain$&lt;password&gt;</code>). Anyone with D1 access, a D1 export, or a database backup can read them. Keep D1 access limited to administrators until you enable hashing.</p>
+<p>To enable it:</p>
+<ol>
+<li>In <code>wrangler.json</code> → <code>env.workers-dev.vars</code>, set <code>"PASSWORD_HASHING_ENABLED": "true"</code> (keep <code>PASSWORD_SCHEME: "pbkdf2_sha256"</code>; it is the scheme suited to Workers CPU limits). Commit and push; Workers Builds deploys it.</li>
+<li>Existing passwords keep working. Each user's plain password is converted to a hash automatically at their next successful sign-in. New and changed passwords are hashed immediately.</li>
+<li>Accounts that never sign in again stay plain. For those, issue a new temporary password from <strong>Admin → Users → Temp password</strong>, or delete unused accounts. (<code>pnpm cli passwords migrate</code> works only on the local SQLite database, not on D1.)</li>
+<li><code>/api/v1/health</code> then reports <code>password_hashing=true</code>.</li>
+</ol>
+<p>Do not switch it back to <code>"false"</code> after enabling it. Existing hashes keep working, but new passwords would be stored in plain text again.</p>
+<h2 id="4-connect-github-and-automate-live-deploys">4. Connect GitHub and automate live deploys</h2>
+<h3 id="41-first-deployment-from-the-dashboard-one-time-no-terminal">4.1 First deployment from the dashboard (one time, no terminal)</h3>
+<ol>
+<li><strong>Create the Worker:</strong> <a href="https://dash.cloudflare.com/?to=/:account/workers-and-pages">Workers &amp; Pages</a> → <strong>Create</strong> → <strong>Workers</strong> → <strong>Start with Hello World</strong> → name it exactly <code>qp-platform</code> → <strong>Deploy</strong>. This creates a placeholder at <code>https://qp-platform.sonupatel.workers.dev</code>; the first build replaces it.</li>
+<li><strong>Add the secrets</strong> from section 3.2 to <code>qp-platform</code>, including the three first-setup secrets.</li>
+<li><strong>Create the build API token</strong> (4.2) and <strong>connect the repository</strong> (4.3). Saving the build settings starts the first build. You can also start one with <strong>Deployments → Builds → Retry build</strong>, or by pushing to <code>main</code>.</li>
+<li>The deploy command checks the config and secret names, applies the D1 migrations to <code>qp-workers-dev</code>, and deploys. Follow progress in <strong>Deployments → Builds → View build</strong>.</li>
+</ol>
+<p>Building locally is not needed. If you do, use WSL, Linux, or macOS; OpenNext does not support native Windows builds. Do not run <code>pnpm setup:local</code> for Cloudflare.</p>
+<h3 id="42-create-the-workers-builds-api-token-permissions">4.2 Create the Workers Builds API token (permissions)</h3>
+<p>The token created automatically does not include <strong>D1 Edit</strong>, and <code>deploy.ts</code> needs that permission to apply migrations. Create a custom token:</p>
+<ol>
+<li>Go to <a href="https://dash.cloudflare.com/profile/api-tokens">dash.cloudflare.com/profile/api-tokens</a> → <strong>Create Token</strong> → <strong>Create Custom Token</strong> → <strong>Get started</strong>.</li>
+<li>Name: <code>qp-platform-workers-builds</code>.</li>
+<li><strong>Permissions</strong> (click <strong>+ Add more</strong> for each row):</li>
+</ol>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Configuration table"><table>
+<thead>
+<tr>
+<th>Scope</th>
+<th>Permission</th>
+<th>Level</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Account</td>
+<td>Workers Scripts</td>
+<td><strong>Edit</strong></td>
+</tr>
+<tr>
+<td>Account</td>
+<td>D1</td>
+<td><strong>Edit</strong></td>
+</tr>
+<tr>
+<td>Account</td>
+<td>Account Settings</td>
+<td>Read</td>
+</tr>
+<tr>
+<td>Account</td>
+<td>Workers Tail</td>
+<td>Read (optional; used for logs)</td>
+</tr>
+<tr>
+<td>User</td>
+<td>User Details</td>
+<td>Read</td>
+</tr>
+<tr>
+<td>User</td>
+<td>Memberships</td>
+<td>Read</td>
+</tr>
+</tbody>
+</table></div>
+<ol start="4">
+<li><strong>Account Resources:</strong> <em>Include → Specific account →</em> your account (not "All accounts").</li>
+<li><strong>Zone Resources:</strong> not needed for <code>workers.dev</code>. Add <em>Zone → Workers Routes → Edit</em> only later for a custom domain.</li>
+<li><strong>Continue to summary → Create Token</strong> and copy it once. Do not use the Global API Key.</li>
+</ol>
+<p>If a permission is missing from the list, you are not an account <strong>Super Administrator</strong> or <strong>Administrator</strong>. Ask the account owner to create the token or to grant you that role under <strong>Manage Account → Members</strong>.</p>
+<h3 id="43-connect-the-repository">4.3 Connect the repository</h3>
+<ol>
+<li><strong>Workers &amp; Pages → <code>qp-platform</code> → Settings → Build → Connect</strong> → GitHub. Install the <a href="https://github.com/apps/cloudflare-workers-and-pages">Cloudflare Workers &amp; Pages GitHub App</a> with <strong>Only select repositories → <code>Sonupatel15/yuva-brigade-question-bank</code></strong>. The repository owner (<code>Sonupatel15</code>) must approve the installation.</li>
+<li>Build settings:</li>
+</ol>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Configuration table"><table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Production branch</td>
+<td><code>main</code></td>
+</tr>
+<tr>
+<td>Root directory</td>
+<td><em>(blank)</em></td>
 </tr>
 <tr>
 <td>Build command</td>
@@ -235,108 +531,32 @@ pnpm cloudflare:deploy --env workers-dev
 </tr>
 <tr>
 <td>Build variables</td>
-<td>Set <code>NODE_VERSION</code> to a supported Node 22 release at or above 22.18 (for example <code>22.22.0</code>). <code>package.json</code> already pins pnpm <code>10.0.0</code>; keep the lockfile. No runtime secrets in this section.</td>
+<td><code>NODE_VERSION</code> = <code>22.22.0</code> (no secrets here)</td>
 </tr>
 <tr>
-<td>Build API token</td>
-<td>In Cloudflare Build settings, select a <strong>custom user API token</strong> with the permissions below. The autogenerated token does not list D1 write, which this deploy command requires.</td>
+<td>API token</td>
+<td>The custom token from 4.2</td>
 </tr>
 </tbody>
 </table></div>
-<p>The deploy command runs the repo's preflight against the built bundle, checks secret names, applies remote D1 migrations, and only then deploys. Do not substitute bare <code>wrangler deploy</code> or rerun <code>pnpm cloudflare:deploy</code> as the dashboard deploy command; the former skips migrations and checks, and the latter rebuilds.</p>
-</li>
-<li>
-<p><strong>Permissions:</strong> Create the token at <a href="https://dash.cloudflare.com/profile/api-tokens">Cloudflare API Tokens</a> and scope it to the target account. Grant <strong>Workers Scripts: Write</strong> (often shown as <strong>Edit</strong>) for script deployment and secret management, plus <strong>D1: Write</strong> for applying migrations. Scope to the intended Worker/database if the token UI and operations support resource-level access. If account discovery requires it, add only <strong>Account Settings: Read</strong> and the read-only identity/membership scopes required by the connection. For custom-domain attachment or routing changes, grant <strong>Workers Routes: Write</strong> only for the affected zone. Workers Builds supports user tokens; do not use a Global API Key. Binding a pre-existing R2 bucket does not require R2 write access for the deploy token. Use an owner/provisioning identity separately to create D1, R2, and the initial Worker if the deployment token cannot create them.</p>
-</li>
-<li>
-<p><strong>GitHub settings:</strong> Keep <code>PRODUCTION_DEPLOY_ENABLED</code> unset or <code>false</code> under <strong>Settings → Secrets and variables → Actions → Variables</strong> when using Workers Builds for production. A normal CI-check-only job needs <code>GITHUB_TOKEN</code> with <code>contents: read</code>. Only if you instead choose the repo's <strong>GitHub Actions deployer</strong>: set <code>CLOUDFLARE_API_TOKEN</code> and <code>CLOUDFLARE_ACCOUNT_ID</code> under <strong>Settings → Environments → <code>production</code> or <code>staging</code> → Environment secrets</strong>. Those existing jobs target <code>--env production</code> or <code>--env staging</code>, which require real custom domains and their own bindings. To use the Actions deployer for <code>workers-dev</code>, change the deploy and health-check steps to <code>--env workers-dev</code>, and do not also enable Workers Builds production deploys. Restrict production to <code>main</code> and add a reviewer where supported.</p>
-</li>
-</ol>
+<p>Do not use bare <code>wrangler deploy</code> (it skips migrations and checks) or <code>pnpm cloudflare:deploy</code> (it builds twice) as the deploy command.
+3. <strong>GitHub → Settings → Secrets and variables → Actions → Variables:</strong> leave <code>PRODUCTION_DEPLOY_ENABLED</code> <strong>unset</strong>. CI then only runs tests and a dry run. The <code>production</code> and <code>deploy-staging</code> jobs target custom-domain profiles that are not configured, so do not enable them.</p>
 <h2 id="5-turn-on-temporary-pull-request-urls">5. Turn on temporary pull request URLs</h2>
-<p>Use <strong>Worker Previews</strong>, not <code>wrangler versions upload</code>. Version URLs do not isolate data or bindings. A Preview gets a branch URL and a unique deployment URL; branches using the same D1 UUID or R2 bucket still share that test data.</p>
+<p><code>wrangler.json</code> already has <code>preview_urls: true</code> and a <code>previews</code> block using <code>qp-preview</code> and <code>qp-files-preview</code>, <code>APP_ENV=staging</code>, and mock mail.</p>
 <ol>
-<li>
-<p>In <code>wrangler.json</code>, change only <code>env.workers-dev.preview_urls</code> to <code>true</code>. Add a <code>previews</code> object <strong>inside <code>env.workers-dev</code></strong>, alongside <code>vars</code>, <code>d1_databases</code>, and <code>r2_buckets</code>. Do not paste credentials into it. Example object (replace the test UUID):</p>
-<pre><code class="language-json">{
-  &quot;vars&quot;: {
-    &quot;APP_ENV&quot;: &quot;staging&quot;,
-    &quot;PUBLIC_ORIGIN&quot;: &quot;https://preview.example.test&quot;,
-    &quot;COOKIE_SECURE&quot;: &quot;true&quot;,
-    &quot;MIN_SCHEMA_VERSION&quot;: &quot;8&quot;,
-    &quot;PASSWORD_HASHING_ENABLED&quot;: &quot;true&quot;,
-    &quot;PASSWORD_SCHEME&quot;: &quot;pbkdf2_sha256&quot;,
-    &quot;PBKDF2_ITERATIONS&quot;: &quot;100000&quot;,
-    &quot;SELF_REGISTRATION_ENABLED&quot;: &quot;false&quot;,
-    &quot;MAIL_MODE&quot;: &quot;log&quot;
-  },
-  &quot;d1_databases&quot;: [
-    { &quot;binding&quot;: &quot;DB&quot;, &quot;database_name&quot;: &quot;qp-preview&quot;, &quot;database_id&quot;: &quot;&lt;PREVIEW_D1_UUID&gt;&quot;, &quot;migrations_dir&quot;: &quot;db/migrations&quot; }
-  ],
-  &quot;r2_buckets&quot;: [
-    { &quot;binding&quot;: &quot;FILES&quot;, &quot;bucket_name&quot;: &quot;qp-files-preview&quot; }
-  ]
-}
-</code></pre>
-<p><code>APP_ENV=staging</code> keeps the public developer mailbox disabled. The placeholder origin is a non-production fallback: same-origin requests already pass the API's request-origin check, but email links use <code>PUBLIC_ORIGIN</code>. With mock mail, do not use this configuration to test email delivery or emailed links. Keep Turnstile off on previews unless you have a separate widget configured for the preview hosts.</p>
-</li>
-<li>
-<p>In <code>src/server/deploy.ts</code>, change the <code>profile</code> schema from <code>preview_urls: z.literal(false)</code> to <code>preview_urls: z.boolean()</code>. To keep custom-domain targets closed under the current policy, add <code>if (name !== &quot;workers-dev&quot; &amp;&amp; current.preview_urls) throw new Error(&quot;Enable preview URLs only for workers-dev&quot;);</code> immediately after <code>const current = env[name];</code>. Otherwise, the live deployment preflight rejects the Preview switch before contacting Cloudflare. Do not remove the other preflight checks.</p>
-</li>
-<li>
-<p>Add a root file named <code>wrangler.preview-migrations.jsonc</code>. It must refer to the <strong>same test DB</strong> as <code>previews.d1_databases</code>. Example:</p>
-<pre><code class="language-jsonc">{
-  &quot;d1_databases&quot;: [
-    { &quot;binding&quot;: &quot;PREVIEW_DB&quot;, &quot;database_name&quot;: &quot;qp-preview&quot;, &quot;database_id&quot;: &quot;&lt;PREVIEW_D1_UUID&gt;&quot;, &quot;migrations_dir&quot;: &quot;db/migrations&quot; }
-  ]
-}
-</code></pre>
-<p>Apply these migrations from an authorized shell before the first Preview, then rerun for reviewed schema changes:</p>
-<pre><code class="language-sh">pnpm exec wrangler d1 migrations apply PREVIEW_DB --remote --config wrangler.preview-migrations.jsonc
-</code></pre>
-<p>Do not automatically run arbitrary PR migrations against a shared DB. If a PR needs incompatible or destructive changes, use a dedicated test DB and match both config files. Turn off self-registration in the Preview DB through Admin Settings, too; the same database setting overrides the env default.</p>
-</li>
-<li>
-<p>Set a <strong>different</strong> <code>JWT_PRIVATE_KEY_CURRENT</code> in the Worker's <strong>Settings → Variables &amp; Secrets → Previews Base</strong>, or via <code>pnpm exec wrangler preview base-config secret put JWT_PRIVATE_KEY_CURRENT --env workers-dev</code>. Do not import production secrets. A Preview in <code>staging</code> mode needs its own key even though it uses mock mail and does not need <code>MAIL_SENDERS</code>. To create the first test administrator, use <code>BOOTSTRAP_ADMIN</code> and a test <code>ADMIN_EMAIL</code> in Preview vars and a <strong>Preview-only</strong> <code>ADMIN_DEFAULT_PASSWORD</code> secret; remove the bootstrap flag and secret after initialization. Base secret changes apply to new Previews, not existing ones; rotate or delete old Preview secrets separately.</p>
-</li>
-<li>
-<p>Push the reviewed Preview config and redeploy the Worker so its <code>workers.dev</code> Preview host is enabled. In <strong>Settings → Build → Branch control</strong>, enable <strong>Preview Builds</strong> and set <strong>Preview command</strong> to <code>pnpm exec wrangler preview --env workers-dev</code>. If an existing Worker shows <strong>Set up Worker Previews</strong>, complete that setup before enabling. Do not put Cron Triggers or production routes inside <code>previews</code>; the existing scheduled jobs are not invoked by Previews.</p>
-</li>
-<li>
-<p>Enable <a href="https://developers.cloudflare.com/workers/configuration/cloudflare-access/">Cloudflare Access for Previews only</a> and allow just your reviewers. Only build trusted repository branches. Do not run fork PR code with deployment tokens, use <code>pull_request_target</code> to run a fork's code, or expose production bindings to previews. Because the repo is public, assume a preview URL may be visible in the PR comment. Open an internal PR and look for the Cloudflare check/comment or the Worker's <strong>Previews</strong> tab. Expected branch URL pattern: <code>https://&lt;preview-name&gt;-qp-platform.&lt;account-subdomain&gt;.workers.dev</code>. Later pushes update the branch URL; deployment-specific URLs are separate. Remove stale previews in the dashboard when they are no longer needed.</p>
-</li>
+<li>The Preview DB <code>qp-preview</code> is migrated automatically. The Preview command below applies <code>db/migrations</code> through <code>wrangler.preview-migrations.jsonc</code> before creating each Preview. Because a pull request's new migrations run against this <strong>shared</strong> test database, review migration files in PRs before Preview Builds run them. Never point that file at the live UUID.</li>
+<li>Set a <strong>different</strong> JWT key for Previews in the dashboard: <strong><code>qp-platform</code> → Settings → Variables and Secrets → Previews Base → Add → Secret</strong> <code>JWT_PRIVATE_KEY_CURRENT</code>. Generate a second key locally as in 3.2. Never reuse the live key. For a Preview admin, add <code>BOOTSTRAP_ADMIN</code> = <code>true</code>, <code>ADMIN_EMAIL</code>, and <code>ADMIN_DEFAULT_PASSWORD</code> as <strong>Previews Base</strong> secrets, then delete them after use.</li>
+<li><strong>Settings → Build → Branch control:</strong> enable <strong>Preview Builds</strong> and set <strong>Preview command</strong> to <code>pnpm cloudflare:preview</code>. If prompted, complete <strong>Set up Worker Previews</strong>.</li>
+<li>Protect Previews with <a href="https://developers.cloudflare.com/workers/configuration/cloudflare-access/">Cloudflare Access</a> for reviewers only. Build only trusted branches, never fork PRs with deployment tokens. Preview URL: <code>https://&lt;branch&gt;-qp-platform.sonupatel.workers.dev</code>.</li>
 </ol>
-<h2 id="6-required-file-changes-and-post-deploy-checks">6. Required file changes and post-deploy checks</h2>
-<div class="table-scroll" tabindex="0" role="region" aria-label="Configuration table"><table>
-<thead>
-<tr>
-<th>File in the pushed repo</th>
-<th>What to change</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>.github/workflow/ci.yml</code> and <code>.github/workflow/deploy-staging.yml</code></td>
-<td>Move to <code>.github/workflows/</code> and push if you want GitHub Actions recognized. Keep the current Next.js/pnpm workflow contents, not the old Go workflow from the feature branch.</td>
-</tr>
-<tr>
-<td><code>wrangler.json</code></td>
-<td>Replace live placeholders; keep <code>DB</code>, <code>FILES</code>, and <code>ASSETS</code>; add the dedicated Preview configuration and enable <code>preview_urls</code> for <code>workers-dev</code> if you want PR URLs.</td>
-</tr>
-<tr>
-<td><code>src/server/deploy.ts</code></td>
-<td>Accept the <code>workers-dev</code> Preview flag as shown in section 5. No change needed for a live-only rollout with Preview URLs disabled.</td>
-</tr>
-<tr>
-<td><code>wrangler.preview-migrations.jsonc</code></td>
-<td>Add only for PR previews. Pin it to the non-production DB, never the live UUID.</td>
-</tr>
-<tr>
-<td><code>package.json</code>, <code>pnpm-lock.yaml</code>, <code>tsconfig.json</code>, <code>.dev.vars.example</code></td>
-<td>No changes needed for this plan. Keep pnpm and the lockfile; the vars example is local only. Do not hand-edit previously applied SQL migrations.</td>
-</tr>
-</tbody>
-</table></div>
-<p>Open the exact live URL shown in Cloudflare and check <code>/api/v1/health</code>: <code>status=ok</code>, <code>database=ok</code>, schema version at least the minimum, and <code>password_hashing=true</code>. Sign in with the live bootstrap admin, change the password, turn off self-registration as appropriate, redeploy without the bootstrap flag, and delete the temporary secret. Verify an email arrives and its link opens the live HTTPS host. On a PR URL, check the page and API separately and verify it never displays live records.</p>
+<p>Previews use mock mail, so emails are not sent and email links point to <code>https://preview.example.test</code>.</p>
+<h2 id="6-post-deploy-checks-and-first-sign-in">6. Post-deploy checks and first sign-in</h2>
+<ol>
+<li>Open <code>https://qp-platform.sonupatel.workers.dev/api/v1/health</code>. Expected: <code>status=ok</code>, <code>database=ok</code>, <code>schemaVersion &gt;= minSchemaVersion</code>, and <code>password_hashing=false</code> (until you enable it).</li>
+<li>Sign in with the <code>ADMIN_EMAIL</code> and <code>ADMIN_DEFAULT_PASSWORD</code> secret values, then set a new password.</li>
+<li><strong>Admin → Settings:</strong> turn off self-registration. Test mail: in <strong>Admin → Users → Create user</strong>, uncheck the temporary-password option to send an invitation to a test mailbox you own. Confirm that it arrives and the link opens <code>https://qp-platform.sonupatel.workers.dev</code>. If it does not arrive, check <strong>Admin → Email senders</strong> for the sender status, outbox counts, and last error.</li>
+<li>In the dashboard (<strong><code>qp-platform</code> → Settings → Variables and Secrets</strong>), delete the <code>BOOTSTRAP_ADMIN</code>, <code>ADMIN_DEFAULT_PASSWORD</code>, and <code>ADMIN_EMAIL</code> secrets. No push or terminal command is needed.</li>
+</ol>
 <div class="table-scroll" tabindex="0" role="region" aria-label="Configuration table"><table>
 <thead>
 <tr>
@@ -346,32 +566,48 @@ pnpm cloudflare:deploy --env workers-dev
 </thead>
 <tbody>
 <tr>
-<td>GitHub Actions tab has no workflows</td>
-<td><code>.github/workflows/</code> spelling on the pushed branch</td>
+<td><code>Production requires SMTP</code> (503)</td>
+<td><code>MAIL_MODE="smtp"</code> and a valid <code>MAIL_SENDERS</code> secret</td>
 </tr>
 <tr>
-<td><code>Configure a bare HTTPS PUBLIC_ORIGIN</code> or invalid D1 ID</td>
-<td><code>env.workers-dev</code> has the real hostname and UUID, with no trailing slash on the origin</td>
+<td><code>MAIL_SENDERS must be a JSON list ...</code></td>
+<td>The secret must be valid JSON in one line with <code>[</code> <code>]</code> and straight quotes</td>
 </tr>
 <tr>
-<td>Build token cannot apply migrations</td>
-<td>Correct account and D1 write permission; distinguish the build token from Worker runtime secrets</td>
+<td><code>Add the Worker secret ... in Cloudflare</code> during the build</td>
+<td>Add the named secret to <code>qp-platform</code> under Production, not Previews, then <strong>Retry build</strong></td>
 </tr>
 <tr>
-<td>No Preview URL in PR comment</td>
-<td>Preview Builds enabled, <code>preview_urls=true</code>, a Preview host enabled, and the command uses <code>wrangler preview</code></td>
+<td><code>Cannot read the secrets of Worker qp-platform</code></td>
+<td>Create the Worker first (4.1 step 1), and check that the build token is for the correct account</td>
 </tr>
 <tr>
-<td>Preview homepage opens but API fails</td>
-<td>Test <code>DB</code>/<code>FILES</code> bindings, schema migration status, and a Preview-specific JWT secret</td>
+<td><code>BOOTSTRAP_ADMIN requires a valid ADMIN_EMAIL ...</code></td>
+<td>Add the <code>ADMIN_EMAIL</code> and <code>ADMIN_DEFAULT_PASSWORD</code> secrets, or delete the <code>BOOTSTRAP_ADMIN</code> secret</td>
 </tr>
 <tr>
-<td>Recovery messages not received</td>
-<td>Gmail App Password and sender address, port 465, outbox status, and actual target mailbox; health alone does not test SMTP</td>
+<td>Build cannot apply migrations / <code>Authentication error [code: 10000]</code></td>
+<td>Token from 4.2 has <strong>D1 Edit</strong> on the correct account</td>
+</tr>
+<tr>
+<td>Sender shows <em>SMTP authentication failed</em> and is disabled</td>
+<td>Wrong App Password or <code>username</code>. Fix the <code>MAIL_SENDERS</code> secret, then re-enable the sender with <strong>Enable</strong> / <strong>Clear error</strong> in <strong>Admin → Email senders</strong> (it is not re-enabled automatically)</td>
+</tr>
+<tr>
+<td>Mail queued but never delivered</td>
+<td><code>SMTP_HOST</code> matches the provider, port 465, sender verified at the provider, spam folder</td>
+</tr>
+<tr>
+<td>No Actions in GitHub</td>
+<td>Folder must be <code>.github/workflows/</code></td>
+</tr>
+<tr>
+<td>No Preview URL</td>
+<td>Preview Builds enabled, Preview command is <code>pnpm cloudflare:preview</code></td>
 </tr>
 </tbody>
 </table></div>
-<p><strong>Official references:</strong> <a href="https://developers.cloudflare.com/workers/ci-cd/builds/configuration/">Workers Builds</a> · <a href="https://developers.cloudflare.com/workers/ci-cd/builds/git-integration/github-integration/">GitHub integration</a> · <a href="https://developers.cloudflare.com/workers/authorization/workers/">Workers permissions</a> · <a href="https://developers.cloudflare.com/d1/get-started/">D1 setup</a> · <a href="https://developers.cloudflare.com/d1/configuration/data-location/">D1 data location</a> · <a href="https://developers.cloudflare.com/workers/previews/configuration/">Preview settings and secrets</a> · <a href="https://developers.cloudflare.com/workers/previews/resources/#d1-migrations">Preview resources and migrations</a> · <a href="https://support.google.com/accounts/answer/185833">Google App Passwords</a> · <a href="https://support.google.com/a/answer/176600">Google Workspace SMTP settings</a></p>
+<p><strong>References:</strong> <a href="https://developers.cloudflare.com/workers/ci-cd/builds/configuration/">Workers Builds</a> · <a href="https://developers.cloudflare.com/fundamentals/api/reference/permissions/">API token permissions</a> · <a href="https://developers.cloudflare.com/workers/previews/configuration/">Preview settings</a> · <a href="https://developers.cloudflare.com/d1/reference/migrations/">D1 migrations</a> · <a href="https://developers.cloudflare.com/workers/runtime-apis/tcp-sockets/">Workers TCP sockets</a> · <a href="https://support.google.com/accounts/answer/185833">Google App Passwords</a> · <a href="https://help.brevo.com/hc/en-us/articles/7924908994450">Brevo SMTP</a></p>
 </article>
 </main>
 <footer><p>Also available as <a href="CLOUDFLARE_RELEASE_GUIDE.md">Markdown</a>.</p></footer>

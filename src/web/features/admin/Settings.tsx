@@ -90,7 +90,7 @@ export function MailSenders(): JSX.Element {
   return (
     <>
       <PageHead title="Email senders" />
-      {d.data.mailMode !== "smtp" ? <div className="alert warn">MAIL_MODE is "{d.data.mailMode}": emails are written to the log only. Configure MAIL_SENDERS with Google Workspace app passwords and set MAIL_MODE=smtp.</div> : null}
+      {d.data.mailMode !== "smtp" ? <div className="alert warn">MAIL_MODE is "{d.data.mailMode}": emails are written to the log only. Configure the MAIL_SENDERS secret (Gmail App Password or another SMTP provider on port 465) and set MAIL_MODE=smtp.</div> : null}
       <div className="grid cols-3" style={{ marginBottom: 16 }}>
         <div className="stat"><div className="n">{d.data.outbox.queued}</div><div className="l">Queued (retried every 30 min)</div></div>
         <div className="stat"><div className="n">{d.data.outbox.sent}</div><div className="l">Sent</div></div>

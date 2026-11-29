@@ -41,3 +41,6 @@ test-results/
 
 # Local release archives
 /question-paper-platform*.zip
+
+
+creds.txt

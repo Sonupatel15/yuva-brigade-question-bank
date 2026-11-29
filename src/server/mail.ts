@@ -4,6 +4,8 @@ import type { Env, Mail, Row, Store } from "./core.ts";
 
 const senderSchema = z.object({
   email: z.email(),
+  // SMTP login when it differs from the From address (e.g. Brevo, SendGrid "apikey", Resend "resend").
+  username: z.string().min(1).optional(),
   appPassword: z.string().min(1),
   displayName: z.string().default("Question Paper Platform"),
 });
@@ -43,7 +45,7 @@ export function createMail(db: Store, env: Env, now: () => Date, smtp: Transport
     try {
       senders = z.array(senderSchema).parse(JSON.parse(env.MAIL_SENDERS));
     } catch {
-      throw new Error("MAIL_SENDERS must be a JSON list of senders with an email and app password");
+      throw new Error("MAIL_SENDERS must be a JSON list of senders with an email, optional username and SMTP/app password");
     }
   }
   if (!mock && senders.length === 0) throw new Error("MAIL_MODE=smtp requires one or more MAIL_SENDERS");
