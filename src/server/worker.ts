@@ -1,6 +1,6 @@
 import { createRuntime, unavailable } from "./app.ts";
 import type { Env } from "./core.ts";
-import { bootstrapAdmin } from "./identity/index.ts";
+import { bootstrapAdmin, bootstrapAdmins } from "./identity/index.ts";
 import { d1Store, r2Files, workerSmtp } from "./worker-ports.ts";
 
 export interface Bindings {
@@ -26,6 +26,11 @@ async function startup(bindings: Bindings) {
         throw new Error("BOOTSTRAP_ADMIN requires ADMIN_EMAIL and ADMIN_DEFAULT_PASSWORD");
       }
       await bootstrapAdmin(state.runtime.system);
+    }
+    if (state.runtime.env.BOOTSTRAP_ADMINS?.trim()) {
+      for (const message of await bootstrapAdmins(state.runtime.system, state.runtime.env.BOOTSTRAP_ADMINS)) {
+        if (message.endsWith("created")) console.log("Bootstrap admin", message);
+      }
     }
     state.ready = true;
   }

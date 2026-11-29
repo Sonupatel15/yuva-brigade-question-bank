@@ -657,6 +657,45 @@ export async function bootstrapAdmin(c: Context): Promise<string> {
   return `Admin ${email} created. The password must be changed at first login.`;
 }
 
+const bootstrapAdminList = z.array(z.object({
+  email: z.email(),
+  password: z.string().min(1),
+  fullName: z.string().trim().min(1).default("Administrator"),
+  mustChangePassword: z.boolean().default(true),
+})).min(1);
+
+/** Creates each admin in BOOTSTRAP_ADMINS whose email has no active account. Existing users are never changed. */
+export async function bootstrapAdmins(c: Context, raw: string): Promise<string[]> {
+  let admins: z.output<typeof bootstrapAdminList>;
+  try {
+    admins = bootstrapAdminList.parse(JSON.parse(raw));
+  } catch {
+    throw new Error("BOOTSTRAP_ADMINS must be a JSON list of {email, password, fullName?, mustChangePassword?}");
+  }
+  const messages: string[] = [];
+  for (const admin of admins) {
+    const email = normEmail(admin.email);
+    if (await byEmail(c, email)) {
+      messages.push(`${email}: exists`);
+      continue;
+    }
+    const userId = id(), now = timeString(c), [hash, scheme] = await hashPassword(c.env, admin.password);
+    const mustChange = admin.mustChangePassword ? 1 : 0;
+    const inserted = await guardIdentity(c,
+      stmt(`INSERT INTO users(id, email, full_name, password_hash, password_scheme, role, status, must_change_password,
+        email_verified_at, created_at, updated_at)
+        SELECT ?, ?, ?, ?, ?, 'admin', ?, ?, ?, ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = ? AND deleted_at IS NULL)`,
+      userId, email, admin.fullName, hash, scheme, mustChange ? "pending" : "active", mustChange, now, now, now, email),
+      auditAs(c, userId, "admin", "users.bootstrap_admin", "user", userId, { email }, false),
+    );
+    messages.push(`${email}: ${inserted ? "created" : "exists"}`);
+  }
+  const first = await existingAdmin(c);
+  if (first) await ensureDefaultTemplate(c, str(first, "id"));
+  return messages;
+}
+
 export async function seedUsers(c: Context, data: unknown): Promise<string[]> {
   if (c.env.APP_ENV === "production") throw forbidden("Seeding is not allowed in production");
   const entries = Array.isArray(data) ? parse(seedArray, data) :

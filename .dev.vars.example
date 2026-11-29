@@ -28,6 +28,9 @@ DEV_STUDENT_2_PASSWORD=LocalStudy2!
 JWT_PRIVATE_KEY_CURRENT=
 JWT_PRIVATE_KEY_PREVIOUS=
 
+# Optional for `pnpm cloudflare:dev` (same format as the Cloudflare BOOTSTRAP_ADMINS secret):
+# BOOTSTRAP_ADMINS='[{"email":"owner@example.test","password":"Owner#2026","fullName":"Owner","mustChangePassword":false}]'
+
 # The local mailbox does not send anything over the network.
 # To send real mail locally, set MAIL_MODE=smtp and MAIL_SENDERS to one line of JSON in single quotes, e.g.
 # MAIL_SENDERS='[{"email":"sender@example.org","appPassword":"16letterappcode","displayName":"Yuva Brigade Question Bank"}]'

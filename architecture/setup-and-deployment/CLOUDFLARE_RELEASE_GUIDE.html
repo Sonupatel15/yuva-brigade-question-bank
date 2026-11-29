@@ -129,7 +129,7 @@ footer { padding-block:0 2rem; }
 <tr>
 <td>No first administrator</td>
 <td>Nobody could sign in on a blank DB</td>
-<td>Add <code>BOOTSTRAP_ADMIN</code>, <code>ADMIN_EMAIL</code>, and <code>ADMIN_DEFAULT_PASSWORD</code> as <strong>Cloudflare secrets</strong> in the dashboard, and delete them after the first sign-in. No code change or push is needed</td>
+<td>New <code>BOOTSTRAP_ADMINS</code> <strong>Cloudflare secret</strong>: a JSON list of admin accounts created at startup, each with its own <code>mustChangePassword</code>. The single-admin <code>BOOTSTRAP_ADMIN</code> secret still works. No code change or push is needed</td>
 </tr>
 <tr>
 <td>Mail supported only "email = SMTP login"</td>
@@ -255,18 +255,23 @@ pnpm exec wrangler r2 bucket create qp-files-preview
 <td>JSON array of senders (section 3.3)</td>
 </tr>
 <tr>
+<td><code>BOOTSTRAP_ADMINS</code></td>
+<td>Recommended</td>
+<td>JSON list of admin accounts to create (section 3.2.1). Each is created once if no active account has that email; existing accounts are never changed</td>
+</tr>
+<tr>
 <td><code>BOOTSTRAP_ADMIN</code></td>
-<td>First setup only</td>
-<td><code>true</code> creates the first admin if none exists; it does nothing otherwise</td>
+<td>Alternative single-admin setup</td>
+<td><code>true</code> creates one admin from <code>ADMIN_EMAIL</code>/<code>ADMIN_DEFAULT_PASSWORD</code> if no admin exists, with a forced password change. Not needed when you use <code>BOOTSTRAP_ADMINS</code></td>
 </tr>
 <tr>
 <td><code>ADMIN_EMAIL</code></td>
-<td>First setup only</td>
+<td>Only with <code>BOOTSTRAP_ADMIN</code></td>
 <td>Admin sign-in email</td>
 </tr>
 <tr>
 <td><code>ADMIN_DEFAULT_PASSWORD</code></td>
-<td>First setup only</td>
+<td>Only with <code>BOOTSTRAP_ADMIN</code></td>
 <td>Temporary first password, 6–14 characters and not common. You must change it at first sign-in. <strong>Not</strong> a Google password</td>
 </tr>
 <tr>
@@ -283,6 +288,49 @@ pnpm exec wrangler r2 bucket create qp-files-preview
 </table></div>
 <p>The Workers Builds deploy command checks that the required secret <strong>names</strong> exist in Cloudflare before it deploys. It cannot read their values. If one is missing, the build stops with <code>Add the Worker secret ... in Cloudflare</code>.</p>
 <p>Delete <code>../qp-live-jwt.key</code> after you paste it, and keep a copy in a password manager. Never put secret values in <code>wrangler.json</code>, Workers Builds <strong>build variables</strong>, <code>.dev.vars.example</code>, or GitHub.</p>
+<h4 id="321-default-admin-accounts-bootstrap_admins">3.2.1 Default admin accounts (<code>BOOTSTRAP_ADMINS</code>)</h4>
+<p>Add a secret named <code>BOOTSTRAP_ADMINS</code> and paste one line of JSON. Each entry has:</p>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Configuration table"><table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Required</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>email</code></td>
+<td>Yes</td>
+<td>Sign-in email</td>
+</tr>
+<tr>
+<td><code>password</code></td>
+<td>Yes</td>
+<td>Initial password</td>
+</tr>
+<tr>
+<td><code>fullName</code></td>
+<td>No</td>
+<td>Display name (default <code>Administrator</code>)</td>
+</tr>
+<tr>
+<td><code>mustChangePassword</code></td>
+<td>No</td>
+<td><code>false</code> = sign in directly with no forced change; <code>true</code> (default) = must set a new password at first sign-in</td>
+</tr>
+</tbody>
+</table></div>
+<p>Format for two admins (replace the placeholders with your values in the dashboard only; never commit them):</p>
+<pre><code class="language-json">[{&quot;email&quot;:&quot;&lt;admin-1-email&gt;&quot;,&quot;password&quot;:&quot;&lt;admin-1-password&gt;&quot;,&quot;fullName&quot;:&quot;&lt;Admin 1 name&gt;&quot;,&quot;mustChangePassword&quot;:false},{&quot;email&quot;:&quot;&lt;admin-2-email&gt;&quot;,&quot;password&quot;:&quot;&lt;admin-2-password&gt;&quot;,&quot;fullName&quot;:&quot;Administrator&quot;,&quot;mustChangePassword&quot;:false}]
+</code></pre>
+<p>How it behaves:</p>
+<ul>
+<li>The accounts are created at Worker startup, after the D1 migrations, as <code>admin</code>, <code>active</code>, and email-verified. No email is sent.</li>
+<li>An account is created only if <strong>no active account</strong> with that email exists. Changing a password later in the app, or editing the secret, never overwrites an existing account. To reset a password, use <strong>Admin → Users → Temp password</strong>.</li>
+<li>While the secret exists, an admin account that is <strong>deleted</strong> in the app is re-created at the next Worker start. Delete the secret if you do not want that.</li>
+<li>Initial passwords are not checked against the app's password policy. A user who later changes the password must follow the policy: 6–14 characters and not a common password. Patterns such as <code>Name@123</code> are on the common-password list, are easy to guess, and are stored as plain text while hashing is off. Use a stronger initial password, or change it after the first sign-in.</li>
+</ul>
 <p><strong>Where each credential lives:</strong></p>
 <div class="table-scroll" tabindex="0" role="region" aria-label="Configuration table"><table>
 <thead>
@@ -304,7 +352,7 @@ pnpm exec wrangler r2 bucket create qp-files-preview
 <td>Anywhere else</td>
 </tr>
 <tr>
-<td>JWT key, admin email, admin first password, bootstrap flag</td>
+<td>JWT key, default admin accounts (<code>BOOTSTRAP_ADMINS</code>), bootstrap flag</td>
 <td>Cloudflare Worker secrets (table above)</td>
 <td>Repository</td>
 </tr>
@@ -441,7 +489,7 @@ pnpm exec wrangler r2 bucket create qp-files-preview
 <h3 id="41-first-deployment-from-the-dashboard-one-time-no-terminal">4.1 First deployment from the dashboard (one time, no terminal)</h3>
 <ol>
 <li><strong>Create the Worker:</strong> <a href="https://dash.cloudflare.com/?to=/:account/workers-and-pages">Workers &amp; Pages</a> → <strong>Create</strong> → <strong>Workers</strong> → <strong>Start with Hello World</strong> → name it exactly <code>qp-platform</code> → <strong>Deploy</strong>. This creates a placeholder at <code>https://qp-platform.sonupatel.workers.dev</code>; the first build replaces it.</li>
-<li><strong>Add the secrets</strong> from section 3.2 to <code>qp-platform</code>, including the three first-setup secrets.</li>
+<li><strong>Add the secrets</strong> from section 3.2 to <code>qp-platform</code>: <code>JWT_PRIVATE_KEY_CURRENT</code>, <code>MAIL_SENDERS</code>, and <code>BOOTSTRAP_ADMINS</code> (default admin accounts).</li>
 <li><strong>Create the build API token</strong> (4.2) and <strong>connect the repository</strong> (4.3). Saving the build settings starts the first build. You can also start one with <strong>Deployments → Builds → Retry build</strong>, or by pushing to <code>main</code>.</li>
 <li>The deploy command checks the config and secret names, applies the D1 migrations to <code>qp-workers-dev</code>, and deploys. Follow progress in <strong>Deployments → Builds → View build</strong>.</li>
 </ol>
@@ -553,9 +601,9 @@ pnpm exec wrangler r2 bucket create qp-files-preview
 <h2 id="6-post-deploy-checks-and-first-sign-in">6. Post-deploy checks and first sign-in</h2>
 <ol>
 <li>Open <code>https://qp-platform.sonupatel.workers.dev/api/v1/health</code>. Expected: <code>status=ok</code>, <code>database=ok</code>, <code>schemaVersion &gt;= minSchemaVersion</code>, and <code>password_hashing=false</code> (until you enable it).</li>
-<li>Sign in with the <code>ADMIN_EMAIL</code> and <code>ADMIN_DEFAULT_PASSWORD</code> secret values, then set a new password.</li>
+<li>Sign in with an account from <code>BOOTSTRAP_ADMINS</code>. Accounts with <code>mustChangePassword: false</code> open the app directly. If you used the single-admin <code>BOOTSTRAP_ADMIN</code> path instead, sign in with <code>ADMIN_EMAIL</code>/<code>ADMIN_DEFAULT_PASSWORD</code> and set a new password.</li>
 <li><strong>Admin → Settings:</strong> turn off self-registration. Test mail: in <strong>Admin → Users → Create user</strong>, uncheck the temporary-password option to send an invitation to a test mailbox you own. Confirm that it arrives and the link opens <code>https://qp-platform.sonupatel.workers.dev</code>. If it does not arrive, check <strong>Admin → Email senders</strong> for the sender status, outbox counts, and last error.</li>
-<li>In the dashboard (<strong><code>qp-platform</code> → Settings → Variables and Secrets</strong>), delete the <code>BOOTSTRAP_ADMIN</code>, <code>ADMIN_DEFAULT_PASSWORD</code>, and <code>ADMIN_EMAIL</code> secrets. No push or terminal command is needed.</li>
+<li>If you used <code>BOOTSTRAP_ADMIN</code>, delete the <code>BOOTSTRAP_ADMIN</code>, <code>ADMIN_DEFAULT_PASSWORD</code>, and <code>ADMIN_EMAIL</code> secrets in the dashboard (<strong><code>qp-platform</code> → Settings → Variables and Secrets</strong>). Keeping <code>BOOTSTRAP_ADMINS</code> is safe because it never overwrites accounts. Delete it if you do not want deleted admins to be re-created. No push or terminal command is needed.</li>
 </ol>
 <div class="table-scroll" tabindex="0" role="region" aria-label="Configuration table"><table>
 <thead>
@@ -580,6 +628,10 @@ pnpm exec wrangler r2 bucket create qp-files-preview
 <tr>
 <td><code>Cannot read the secrets of Worker qp-platform</code></td>
 <td>Create the Worker first (4.1 step 1), and check that the build token is for the correct account</td>
+</tr>
+<tr>
+<td><code>BOOTSTRAP_ADMINS must be a JSON list ...</code> (503)</td>
+<td>The secret must be one line of valid JSON with <code>[</code> <code>]</code>, straight quotes, and <code>email</code> and <code>password</code> in each entry</td>
 </tr>
 <tr>
 <td><code>BOOTSTRAP_ADMIN requires a valid ADMIN_EMAIL ...</code></td>
