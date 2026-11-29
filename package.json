@@ -17,7 +17,7 @@
     "cloudflare:build": "opennextjs-cloudflare build",
     "cloudflare:dev": "wrangler dev --config wrangler.json --port 8788 --var APP_ENV:local --var MAIL_MODE:log --var PUBLIC_ORIGIN:http://localhost:8788",
     "cloudflare:deploy": "pnpm cloudflare:build && node src/server/deploy.ts",
-    "cloudflare:preview": "wrangler d1 migrations apply PREVIEW_DB --remote --config wrangler.preview-migrations.jsonc && wrangler preview --env workers-dev"
+    "cloudflare:preview": "wrangler d1 migrations apply PREVIEW_DB --remote --config wrangler.preview-migrations.jsonc && wrangler preview --env production"
   },
   "dependencies": {
     "@fontsource/noto-sans-arabic": "^5.3.0",
