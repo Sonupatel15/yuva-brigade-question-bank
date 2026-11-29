@@ -17,7 +17,7 @@ jobs:
       - name: Validate the Workers bundle
         run: pnpm exec wrangler deploy --config wrangler.json --env workers-dev --dry-run --outdir build/worker
   production:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PRODUCTION_DEPLOY_ENABLED == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PRODUCTION_DEPLOY_ENABLED == 'false'
     needs: test
     runs-on: ubuntu-latest
     environment: production
