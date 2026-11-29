@@ -4,7 +4,7 @@ One Next.js App Router application, one root package, and one SQLite schema. Nex
 
 ## Run locally
 
-Use **Node.js 22.18+** and **pnpm 10**. From the repository root:
+Use **Node.js 22.18+** and **pnpm 10**. From the repository root: 
 
 ```sh
 pnpm install --frozen-lockfile
