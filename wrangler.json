@@ -48,7 +48,7 @@
         "PASSWORD_HASHING_ENABLED": "false",
         "PASSWORD_SCHEME": "pbkdf2_sha256",
         "PBKDF2_ITERATIONS": "100000",
-        "SELF_REGISTRATION_ENABLED": "false",
+        "SELF_REGISTRATION_ENABLED": "true",
         "MAIL_MODE": "smtp",
         "SMTP_HOST": "smtp.gmail.com",
         "SMTP_PORT": "465",
@@ -78,7 +78,7 @@
           "PASSWORD_HASHING_ENABLED": "true",
           "PASSWORD_SCHEME": "pbkdf2_sha256",
           "PBKDF2_ITERATIONS": "100000",
-          "SELF_REGISTRATION_ENABLED": "false",
+          "SELF_REGISTRATION_ENABLED": "true",
           "MAIL_MODE": "log"
         },
         "d1_databases": [
