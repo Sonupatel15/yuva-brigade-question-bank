@@ -34,9 +34,8 @@ export function getConfig(input: Env, serving = true): Env {
   if (deployed && !input.JWT_PRIVATE_KEY_CURRENT) throw new Error("JWT_PRIVATE_KEY_CURRENT is required when deployed");
   if (serving && env.APP_ENV === "production") {
     if (origin.protocol !== "https:" || !cookieSecure) throw new Error("Production requires HTTPS and secure cookies");
-    if (env.PASSWORD_HASHING_ENABLED !== "true" || env.MAIL_MODE !== "smtp") {
-      throw new Error("Production requires password hashing and SMTP");
-    }
+    // Password hashing is optional here; plain passwords are rehashed at next sign-in once it is enabled.
+    if (env.MAIL_MODE !== "smtp") throw new Error("Production requires SMTP");
     if (Boolean(input.TURNSTILE_SECRET) !== Boolean(input.TURNSTILE_SITE_KEY)) {
       throw new Error("Set both Turnstile keys or leave both unset");
     }

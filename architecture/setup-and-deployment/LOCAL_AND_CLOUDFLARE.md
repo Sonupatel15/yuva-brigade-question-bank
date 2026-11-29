@@ -54,6 +54,8 @@ OpenNext writes `.open-next/`; build it again after changing the Next.js app. Op
 
 ## Cloudflare without a custom domain
 
+> **Recommended path:** deploy with no terminal, using the Cloudflare dashboard (secrets) and Workers Builds (GitHub). See [CLOUDFLARE_RELEASE_GUIDE.md](CLOUDFLARE_RELEASE_GUIDE.md). The steps below are the manual CLI alternative. Every secret in them can instead be added in **Workers & Pages → `qp-platform` → Settings → Variables and Secrets → Add → Type: Secret**.
+
 1. Authenticate Wrangler (`pnpm exec wrangler login`) or set `CLOUDFLARE_ACCOUNT_ID` and a suitably scoped `CLOUDFLARE_API_TOKEN` in the environment. Check the target account with `pnpm exec wrangler whoami` and enable its `workers.dev` subdomain in Cloudflare.
 2. Create dedicated resources for the target if they do not already exist:
 
@@ -70,7 +72,7 @@ OpenNext writes `.open-next/`; build it again after changing the Next.js app. Op
    ```
 
    The first command checks the local profile; the second builds the bundle without deploying it, uploading secrets, or applying remote migrations.
-3. Generate an Ed25519 JWT key using `pnpm cli keys generate --out <private-file>`. Set `JWT_PRIVATE_KEY_CURRENT` and `MAIL_SENDERS` as Worker secrets. Use the existing keys when migrating an existing environment. `MAIL_SENDERS` is a JSON string containing a list of objects with `email`, `appPassword`, and optional `displayName`. Configure SMTP over implicit TLS (port 465); the app does not ship a sender account. If using Turnstile, set both `TURNSTILE_SITE_KEY` (var) and `TURNSTILE_SECRET` (secret).
+3. Generate an Ed25519 JWT key using `pnpm cli keys generate --out <private-file>`. Set `JWT_PRIVATE_KEY_CURRENT` and `MAIL_SENDERS` as Worker secrets. Use the existing keys when migrating an existing environment. `MAIL_SENDERS` is a JSON string containing a list of objects with `email` (From address), optional `username` (SMTP login, defaults to `email`), `appPassword` (Gmail App Password or the provider's SMTP password/API key), and optional `displayName`. Configure SMTP over implicit TLS (port 465) with `SMTP_HOST` set to your provider (Gmail, Brevo, Zoho, SendGrid, Resend); the app does not ship a sender account. See [CLOUDFLARE_RELEASE_GUIDE.md](CLOUDFLARE_RELEASE_GUIDE.md#33-mail-choose-one-smtp-option) for provider values. If using Turnstile, set both `TURNSTILE_SITE_KEY` (var) and `TURNSTILE_SECRET` (secret).
 
    ```sh
    pnpm exec wrangler secret put JWT_PRIVATE_KEY_CURRENT --env workers-dev
@@ -78,14 +80,14 @@ OpenNext writes `.open-next/`; build it again after changing the Next.js app. Op
    ```
 
    On the first secret upload, Wrangler may prompt to create the Worker if it does not exist. Confirm only if the Worker and account are correct. Supply values through the prompt or stdin, not on the command line. Remove temporary key files after provisioning them. Do not copy secrets into `wrangler.json` or include them in the ZIP.
-4. For a new D1 database only, add `"BOOTSTRAP_ADMIN": "true"` and `"ADMIN_EMAIL": "<real-admin-email>"` to the selected profile's `vars`. Use a unique initial password and upload it with `pnpm exec wrangler secret put ADMIN_DEFAULT_PASSWORD --env workers-dev`. Do not reuse the example credentials or enable bootstrap on a database with an administrator.
+4. For a new D1 database only, enable bootstrap with `"BOOTSTRAP_ADMIN": "true"` in the profile's `vars` or, preferably, a `BOOTSTRAP_ADMIN` Worker secret with value `true`. Provide `ADMIN_EMAIL` as a var or secret, and `ADMIN_DEFAULT_PASSWORD` as a secret. Use a unique initial password. Do not reuse the example credentials. Bootstrap does nothing if an administrator already exists.
 5. For an existing installation, take a recovery copy before applying migrations. Deploy once you have reviewed the target and configured its secrets:
 
    ```sh
    pnpm cloudflare:deploy --env workers-dev
    ```
 
-6. Verify `/` and `/api/v1/health` on the configured hostname. Health should report `"status":"ok"`, `"database":"ok"`, and `schemaVersion` at or above `minSchemaVersion`. Sign in, change the bootstrap password, and redeploy without `BOOTSTRAP_ADMIN`. Then run `pnpm exec wrangler secret delete ADMIN_DEFAULT_PASSWORD --env workers-dev`. Confirm real email delivery and the test workflow with non-production data before opening registration.
+6. Verify `/` and `/api/v1/health` on the configured hostname. Health should report `"status":"ok"`, `"database":"ok"`, and `schemaVersion` at or above `minSchemaVersion`. Sign in, change the bootstrap password, then remove the bootstrap flag (var or secret) and delete the `ADMIN_DEFAULT_PASSWORD` secret, in the dashboard or with `pnpm exec wrangler secret delete ADMIN_DEFAULT_PASSWORD --env workers-dev`. Confirm real email delivery and the test workflow with non-production data before opening registration.
 
 ## Staging and production with custom domains
 

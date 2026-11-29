@@ -81,7 +81,7 @@ export function nodeSmtp(env: Env): Transport {
       port,
       secure: port === 465,
       requireTLS: port !== 465,
-      auth: { user: sender.email, pass: sender.appPassword },
+      auth: { user: sender.username ?? sender.email, pass: sender.appPassword },
       connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 15_000,
     });
     try {

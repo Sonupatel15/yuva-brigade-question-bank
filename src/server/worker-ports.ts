@@ -119,7 +119,7 @@ export function workerSmtp(env: Env): Transport {
       await socket.opened;
       if (await response() !== 220) throw new Error("SMTP server rejected connection");
       await send("EHLO qp-platform", 250);
-      const auth = Buffer.from(`\0${sender.email}\0${sender.appPassword}`).toString("base64");
+      const auth = Buffer.from(`\0${sender.username ?? sender.email}\0${sender.appPassword}`).toString("base64");
       await send(`AUTH PLAIN ${auth}`, 235);
       await send(`MAIL FROM:<${sender.email}>`, 250);
       await send(`RCPT TO:<${message.to}>`, 250, 251);

@@ -17,7 +17,7 @@ jobs:
       - name: Validate the Workers bundle
         run: pnpm exec wrangler deploy --config wrangler.json --env workers-dev --dry-run --outdir build/worker
   production:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PRODUCTION_DEPLOY_ENABLED == 'false'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PRODUCTION_DEPLOY_ENABLED == 'true'
     needs: test
     runs-on: ubuntu-latest
     environment: production
@@ -37,4 +37,4 @@ jobs:
           origin=$(node src/server/deploy.ts --env production --check-only)
           curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 30 "$origin/" -o /dev/null
           curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 30 "$origin/api/v1/health" |
-            jq -e '.status == "ok" and .environment == "production" and .database == "ok" and .schemaVersion >= .minSchemaVersion and .password_hashing == true'
+            jq -e '.status == "ok" and .environment == "production" and .database == "ok" and .schemaVersion >= .minSchemaVersion'

@@ -29,6 +29,9 @@ JWT_PRIVATE_KEY_CURRENT=
 JWT_PRIVATE_KEY_PREVIOUS=
 
 # The local mailbox does not send anything over the network.
+# To send real mail locally, set MAIL_MODE=smtp and MAIL_SENDERS to one line of JSON in single quotes, e.g.
+# MAIL_SENDERS='[{"email":"sender@example.org","appPassword":"16letterappcode","displayName":"Yuva Brigade Question Bank"}]'
+# Use the same format as the Cloudflare MAIL_SENDERS secret. Never commit .dev.vars.
 MAIL_MODE=log
 MAIL_SENDERS=
 SMTP_HOST=smtp.gmail.com

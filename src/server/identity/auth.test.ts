@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { test } from "node:test";
 import { createRuntime } from "../app.ts";
+import { getConfig } from "../config.ts";
 import type { Env } from "../core.ts";
 import { openSQLite } from "../sqlite.ts";
 import { bootstrapAdmin, generateKey, migratePasswords, seedUsers } from "./index.ts";
@@ -9,6 +10,13 @@ import { hashPassword, issueToken, passwordPolicy, readToken, verifyPassword } f
 
 const hashConfig = { PASSWORD_HASHING_ENABLED: "true", PASSWORD_SCHEME: "pbkdf2_sha256", PBKDF2_ITERATIONS: "1000" };
 const encode = (hex: string) => Buffer.from(hex, "hex").toString("base64").replace(/=+$/, "");
+
+test("production allows password hashing to be off but still requires SMTP", () => {
+  const production = { APP_ENV: "production", PUBLIC_ORIGIN: "https://qp.example.com", JWT_PRIVATE_KEY_CURRENT: generateKey(),
+    PASSWORD_HASHING_ENABLED: "false", MAIL_MODE: "smtp" };
+  assert.equal(getConfig(production).PASSWORD_HASHING_ENABLED, "false");
+  assert.throws(() => getConfig({ ...production, MAIL_MODE: "log" }), /Production requires SMTP/);
+});
 
 test("legacy Go password encodings verify and request rehash without changing flag-off behavior", async () => {
   const pbkdf = `$pbkdf2-sha256$i=2$c2FsdA$${encode("ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43")}`;
