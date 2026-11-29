@@ -1,5 +1,5 @@
 // Applies D1 migrations to the shared pull-request Preview database only.
-// Must match env.workers-dev.previews.d1_databases in wrangler.json. Never point this at the live database.
+// Must match env.production.previews.d1_databases in wrangler.json. Never point this at the live database.
 // pnpm exec wrangler d1 migrations apply PREVIEW_DB --remote --config wrangler.preview-migrations.jsonc
 {
   "name": "qp-platform-preview-migrations",

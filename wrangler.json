@@ -37,7 +37,7 @@
     }
   ],
   "env": {
-    "workers-dev": {
+    "production": {
       "name": "qp-platform",
       "workers_dev": true,
       "preview_urls": true,
