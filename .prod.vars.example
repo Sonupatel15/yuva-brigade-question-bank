@@ -47,16 +47,16 @@ JWT_PRIVATE_KEY_CURRENT=''
 # change their temporary password at first sign-in. Use a different new password
 # (6 to 14 characters) per row. Remove this secret after verifying the accounts.
 BOOTSTRAP_USERS='[
-  { "role": "admin", "email": "sonu.patel@jtdfoundation.org", "fullName": "Sonu Patel", "password": "" },
-  { "role": "admin", "email": "admin1@jtdfoundation.org", "fullName": "Administrator 1", "password": "" },
-  { "role": "teacher", "email": "teacher1@jtdfoundation.org", "fullName": "Teacher 1", "password": "" },
-  { "role": "teacher", "email": "teacher2@jtdfoundation.org", "fullName": "Teacher 2", "password": "" },
-  { "role": "student", "email": "student1@jtdfoundation.org", "fullName": "Student 1", "password": "" },
+  { "role": "admin", "email": "sonu.patel@jtdfoundation.org", "fullName": "Sonupatel A L", "password": "Admin@123" },
+  { "role": "admin", "email": "admin1@jtdfoundation.org", "fullName": "Administrator 1", "password": "Admin@123" },
+  { "role": "teacher", "email": "teacher1@jtdfoundation.org", "fullName": "Teacher 1", "password": "Teacher@123" },
+  { "role": "teacher", "email": "teacher2@jtdfoundation.org", "fullName": "Teacher 2", "password": "Teacher@123" },
+  { "role": "student", "email": "student1@jtdfoundation.org", "fullName": "Student 1", "password": "Student@123" },
   { "role": "student", "email": "student2@jtdfoundation.org", "fullName": "Student 2", "password": "" }
 ]'
 
 # Required for SMTP: revoke any previously shared app passwords and use newly issued ones.
 MAIL_SENDERS='[
-  { "email": "itfstorage2@jtdfoundation.org", "appPassword": "", "displayName": "yuva-brigade-question-bank" },
-  { "email": "itfstorage3@jtdfoundation.org", "appPassword": "", "displayName": "yuva-brigade-question-bank" }
+  { "email": "itfstorage2@jtdfoundation.org", "appPassword": "lcdkedsmzhpwubhb", "displayName": "yuva-brigade-question-bank" },
+  { "email": "itfstorage3@jtdfoundation.org", "appPassword": "jnviqeejkvzbqikr", "displayName": "yuva-brigade-question-bank" }
 ]'
