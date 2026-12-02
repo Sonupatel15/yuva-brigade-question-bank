@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../../components/icons";
 import { QrCode } from "../../components/QrCode";
-import { Badge, Button, Check, Empty, ErrorState, FormError, Loading, PageHead, Pagination, SelectField, StatusBadge, TextField, useUi } from "../../components/ui";
+import { Badge, Button, Check, Empty, ErrorState, FormError, HelpTip, Loading, PageHead, Pagination, SelectField, StatusBadge, TextField, useUi } from "../../components/ui";
 import { ApiError, del, errorMessage, get, patch, post } from "../../lib/api";
 import { fmtDateTime, fmtMarks, fromLocalInput, toLocalInput } from "../../lib/format";
 import { useApi, useCursorPage, useVisiblePolling } from "../../lib/hooks";
 import { Link, navigate, useQueryParam } from "../../lib/router";
 import { useResourceActions } from "../../lib/staffAccess";
 import type { Paper, Room } from "../../lib/types";
-import { ShareButton } from "../admin/Sharing";
+import { ShareAfterSave, ShareButton } from "../admin/Sharing";
 
 export function SessionList(): JSX.Element {
   const getActions = useResourceActions("rooms");
@@ -88,7 +88,7 @@ interface FormState {
 
 /** Create or edit a session. No late-join setting: joiners always get the remaining time (spec 5). */
 export function SessionForm({ id }: { id?: string }): JSX.Element {
-  const [shareAfterSave, setShareAfterSave] = useState(false);
+  const [shareAfterSave, setShareAfterSave] = useState(true);
   const paperParam = useQueryParam("paper");
   const room = useApi<Room>(id ? `/rooms/${id}` : null);
   const [paper, setPaper] = useState<Paper | null>(null);
@@ -194,23 +194,27 @@ export function SessionForm({ id }: { id?: string }): JSX.Element {
         </div>
         <div className="grid cols-3">
           <div className="stack">
-            <SelectField label="MCQ deductions" value={f.useQuestionDeductions ? "question" : "session"} disabled={setupLocked}
-              options={[{ value: "question", label: "Use paper's question deductions" }, { value: "session", label: "Set a session-wide deduction" }]}
+            <SelectField label="Negative marking" value={f.useQuestionDeductions ? "question" : "session"} disabled={setupLocked}
+              options={[{ value: "question", label: "Use the paper’s deductions" }, { value: "session", label: "Use a fixed deduction for this session" }]}
               onChange={(v) => set({ useQuestionDeductions: v === "question" })} />
-            {!f.useQuestionDeductions ? <TextField label="Deduction per wrong MCQ" type="number" step="0.01" min={0} max={100}
+            {!f.useQuestionDeductions ? <TextField label="Deduction per wrong answer (marks)" type="number" step="0.01" min={0} max={100}
               value={f.negativeMark} onChange={(v) => set({ negativeMark: v })} disabled={setupLocked} error={fe.negativeMark} hint="0 turns deductions off." /> : null}
           </div>
           <SelectField label="Show results" value={f.resultsVisibility} onChange={(v) => set({ resultsVisibility: v })}
             options={[{ value: "immediate", label: "Immediately after submission" }, { value: "after_close", label: "After the session closes" }, { value: "never", label: "Never" }]} />
-          <div className="field"><span className="label">Options</span>
+          <div className="field">
+            <div className="row help-row">
+              <span className="label">Test delivery</span>
+              <HelpTip topic="Test delivery">These settings can shuffle the selected set again for each student. Leave them off to use the exact order of the paper set.</HelpTip>
+            </div>
             <Check label="Shuffle question order" checked={f.shuffleQuestions} onChange={(v) => set({ shuffleQuestions: v })} disabled={setupLocked} />
-            <Check label="Shuffle option order" checked={f.shuffleOptions} onChange={(v) => set({ shuffleOptions: v })} disabled={setupLocked} />
+            <Check label="Shuffle answer options" checked={f.shuffleOptions} onChange={(v) => set({ shuffleOptions: v })} disabled={setupLocked} />
             <Check label="Show correct answers with results" checked={f.showCorrectAnswers} onChange={(v) => set({ showCorrectAnswers: v })} disabled={f.resultsVisibility === "never"} />
           </div>
         </div>
       </section>
       <div className="row end">
-        {!id && paper?.canShare !== undefined ? <Check label="Set sharing access after saving" checked={shareAfterSave} onChange={setShareAfterSave} /> : null}
+        {!id ? <ShareAfterSave checked={shareAfterSave} onChange={setShareAfterSave} /> : null}
         <Link className="btn" to={id ? `/sessions/${id}` : `/papers/${f.paperId}`}>Cancel</Link>
         <Button variant="primary" busy={busy} onClick={() => void save()}>{id ? "Save" : "Create session"}</Button>
       </div>

@@ -10,8 +10,7 @@ async function getSettings(c: Context) {
   const row = await c.db.one("SELECT value FROM app_meta WHERE key = ?", `writes.${c.now().toISOString().slice(0, 10)}`);
   const writesToday = row ? num(row, "value") : 0;
   return {
-    ...await c.settings(), passwordHashingEnabled: c.env.PASSWORD_HASHING_ENABLED === "true",
-    passwordScheme: c.env.PASSWORD_SCHEME, mailMode: c.env.MAIL_MODE, appEnv: c.env.APP_ENV,
+    ...await c.settings(), mailMode: c.env.MAIL_MODE, appEnv: c.env.APP_ENV,
     writesToday, writeLimit, writeWarning: writesToday >= writeLimit * 0.7,
   };
 }
@@ -110,7 +109,7 @@ async function listAudit(c: Context) {
 export async function health(c: Context) {
   const base = {
     appVersion: c.env.APP_VERSION || "1.2.0-dev", commit: c.env.APP_COMMIT || "unknown",
-    minSchemaVersion: Number(c.env.MIN_SCHEMA_VERSION), password_hashing: c.env.PASSWORD_HASHING_ENABLED === "true",
+    minSchemaVersion: Number(c.env.MIN_SCHEMA_VERSION),
     environment: c.env.APP_ENV, serverTime: c.now().toISOString(),
   };
   try {

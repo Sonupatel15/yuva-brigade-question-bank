@@ -11,6 +11,7 @@ type Room = {
 };
 type Join = { attemptId: string; resumeKey?: string; resumed: boolean };
 type Attempt = {
+  id: string; guest: boolean; roomCode: string;
   status: string; deadlineAt: string; submittedAt: string;
   questions: { itemId: string; options?: { value: number; label: string; text: string }[] }[];
   answers: Record<string, unknown>;
@@ -47,8 +48,8 @@ async function fixture(t: TestContext) {
     return cookie;
   }
   for (const [name, role] of [["owner", "setter"], ["grader", "setter"], ["student", "student"], ["other", "student"]]) {
-    await db.exec(`INSERT INTO users(id, email, full_name, password_hash, password_scheme, role, created_at, updated_at)
-      VALUES (?, ?, ?, 'plain$example1', 'plain', ?, ?, ?)`, name, `${name}@example.invalid`, name, role!, start, start);
+    await db.exec(`INSERT INTO users(id, email, full_name, password, role, created_at, updated_at)
+      VALUES (?, ?, ?, 'example1', ?, ?, ?)`, name, `${name}@example.invalid`, name, role!, start, start);
   }
   await db.exec(`INSERT INTO templates(id, name, settings_json, created_at, created_by, updated_at)
     VALUES ('template', 'Template', '{}', ?, 'owner', ?)`, start, start);
@@ -111,8 +112,12 @@ test("room access, guest resume, concurrent answer saves and mixed grading prese
   assert.ok(guestCookie?.startsWith("qp_guest="));
   assert.ok(guest.resumeKey);
   const guestPath = `/attempts/${guest.attemptId}`, studentPath = `/attempts/${joined.attemptId}`;
+  await api("GET", guestPath, 401);
   await api("GET", studentPath, 404, undefined, other);
   const started = await api<Attempt>("GET", guestPath, 200, undefined, guestCookie);
+  assert.deepEqual({ id: started.id, guest: started.guest, code: started.roomCode },
+    { id: guest.attemptId, guest: true, code: created.code });
+  assert.ok(!("resumeKey" in started));
   assert.deepEqual(started.questions[0]?.options?.map(({ value, label }) => ({ value, label })),
     [{ value: 2, label: "A" }, { value: 0, label: "B" }, { value: 1, label: "C" }]);
   assert.doesNotMatch(JSON.stringify(started), /"correct"|Hidden model|Hidden explanation/);
@@ -127,7 +132,9 @@ test("room access, guest resume, concurrent answer saves and mixed grading prese
 
   const submitted = await api<Attempt>("POST", `${studentPath}/submit`, 200, undefined, student);
   assert.equal(submitted.status, "graded");
+  assert.equal(submitted.guest, false);
   assert.equal(submitted.result, undefined);
+  assert.equal((await api<Attempt>("POST", `${guestPath}/submit`, 200, undefined, guestCookie)).result, undefined);
   const exhausted = await api<{ error: { code: string } }>("POST", joinPath, 409, {}, student);
   assert.equal(exhausted.error.code, "attempts_exhausted");
   assert.equal((await api<Room>("POST", `${roomPath}/close`, 200, undefined, owner)).counts.submitted, 2);
@@ -138,6 +145,7 @@ test("room access, guest resume, concurrent answer saves and mixed grading prese
   const grading = await api("PUT", `${guestPath}/grades`, 200, { grades: { written: { marks: 3, feedback: "Clear" } } }, grader);
   assert.deepEqual(grading, { mcqScore: 1.25, descriptiveScore: 3, totalScore: 4.25, graded: true });
 
+  await api("POST", joinPath, 422, { resumeKey: guest.attemptId });
   const resumed = await send("POST", joinPath, 200, { resumeKey: guest.resumeKey });
   assert.deepEqual(await resumed.json(), { attemptId: guest.attemptId, resumed: true });
   const final = await api<Attempt>("GET", guestPath, 200, undefined, resumed.headers.getSetCookie()[0]?.split(";")[0]);
@@ -145,6 +153,7 @@ test("room access, guest resume, concurrent answer saves and mixed grading prese
   assert.equal(final.result?.pendingGrading, false);
   assert.deepEqual(final.result?.questions[0]?.correctValues, [0, 1]);
   assert.equal(final.result?.questions[2]?.modelAnswer, "Hidden model");
+  assert.equal(final.result?.questions[2]?.feedback, "Clear");
   const results = await api<{ rows: { rollNumber?: string; totalScore: number }[]; questions: { answered: number; averageMarks: number }[] }>(
     "GET", `${roomPath}/results`, 200, undefined, owner,
   );

@@ -1,19 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { yuvaArtwork } from "../../shared/paper-branding.ts";
 import { createRuntime } from "../app.ts";
 import { generateKey, issueToken, unixSeconds } from "../identity/crypto.ts";
 import type { QuestionView } from "../question-bank/index.ts";
 import { openSQLite } from "../sqlite.ts";
 import { borrowOrder, distribute, PaperRandom, select } from "./generator.ts";
 import type { PaperItem, PaperView } from "./index.ts";
-import { ensureDefaultTemplate, type templateFromRow } from "./templates.ts";
+import type { templateFromRow } from "./templates.ts";
 
 type Template = ReturnType<typeof templateFromRow>;
 type Paper = PaperView & { items: PaperItem[] };
 type Render = {
-  template: { logos: { position: string }[] };
+  template: { logos: { url: string; position: string }[]; footerArtwork?: string; footer: string; watermarks?: unknown[] };
   paper: { title: string };
-  sections: { items: { number: number; options?: { correct?: boolean }[]; answer?: { notes?: string } }[] }[];
+  sections: { items: {
+    number: number; text: string; negativeMark?: number; answerLines?: number;
+    options?: { label: string; text: string; correct?: boolean }[];
+    answer?: { labels?: string[]; notes?: string };
+  }[] }[];
 };
 
 test("generation borrows in difficulty order and prefers less-used questions", () => {
@@ -52,11 +57,12 @@ test("papers, templates and blueprints round-trip on the HTTP API and migrated S
   const iat = unixSeconds(now());
   for (const [user, role] of [["admin", "admin"], ["alice", "setter"], ["bob", "setter"], ["learner", "student"]]) {
     if (!user || !role) throw new Error("Missing test user");
-    await sql.db.exec(`INSERT INTO users(id,email,full_name,password_hash,password_scheme,role,status,created_at,updated_at)
-      VALUES (?,?,?,'unused','plain',?,'active',?,?)`, user, `${user}@example.test`, user, role, ts, ts);
+    await sql.db.exec(`INSERT INTO users(id,email,full_name,password,role,status,created_at,updated_at)
+      VALUES (?,?,?,'unused',?,'active',?,?)`, user, `${user}@example.test`, user, role, ts, ts);
     cookies.set(user, `qp_at=${issueToken(app.env, { sub: user, role, tv: 0, iat, exp: iat + 3600, jti: user })}`);
   }
-  await ensureDefaultTemplate(app.system, "admin");
+  await sql.db.exec(`INSERT INTO templates(id, name, is_default, settings_json, created_at, created_by, updated_at)
+    VALUES ('existing-default', 'Default', 1, '{"institution":"Existing School"}', ?, 'admin', ?)`, ts, ts);
   await app.startup();
   const send = async <T = unknown>(method: string, path: string, input?: unknown, user = "alice", status = 200) => {
     const headers = new Headers({ "X-Requested-With": "qp-web" });
@@ -71,7 +77,13 @@ test("papers, templates and blueprints round-trip on the HTTP API and migrated S
     return { response, value: value as T };
   };
   const initial = (await send<Template[]>("GET", "/templates")).value;
-  assert.equal(initial[0].isDefault, true);
+  assert.deepEqual(initial.map(({ name, isDefault }) => [name, isDefault]), [["Default", true], ["Yuva Brigade", false]]);
+  assert.equal(initial[0].settings.institution, "Existing School");
+  assert.deepEqual(initial[1].logoUrls, { left: yuvaArtwork.left, right: yuvaArtwork.right });
+  const yuva = `/templates/${initial[1].id}`;
+  await send("POST", `${yuva}/logo`, { slot: "left", remove: true }, "alice", 403);
+  const bundled = await send("GET", `${yuva}/logo/left`, undefined, "alice", 302);
+  assert.equal(bundled.response.headers.get("Location"), yuvaArtwork.left);
   await send("PATCH", `/templates/${initial[0].id}`, { name: "Not allowed" }, "alice", 403);
   const settings = { institution: "QA School", logoScale: 75, logoLeftPosition: "centre", answerLines: 9, showNotesInKey: true };
   const template = (await send<Template>("POST", "/templates", { name: "Personal", settings })).value;
@@ -111,13 +123,77 @@ test("papers, templates and blueprints round-trip on the HTTP API and migrated S
     custom: { mcq: { 1: 1, 3: 2 }, descriptive: { 3: 1 } }, filters: { languages: ["en"] }, seed: 42, sets: 3,
     shuffleOptions: true, negativeMarkOverride: .35, details: { title: "Weather exam" },
   };
+  const branded = (await send<Paper>("POST", "/papers", {
+    ...gen, templateId: initial[1].id, answerLines: 5, details: { ...gen.details, footerText: "  Yuva Brigade exam  " },
+  })).value;
+  const renderBranded = async () => (await send<Render>("GET", `/papers/${branded.id}/render-model?set=A&kind=question_paper`)).value.template;
+  const { logos: originalLogos, footerArtwork } = await renderBranded();
+  assert.deepEqual(originalLogos, [{ url: yuvaArtwork.left, position: "left" }, { url: yuvaArtwork.right, position: "right" }]);
+  assert.equal(footerArtwork, yuvaArtwork.footer);
+  assert.equal((await renderBranded()).footer, "Yuva Brigade exam");
+  await send("POST", `${yuva}/logo`, { slot: "footer", dataBase64: "iVBORw0KGgo=" }, "alice", 403);
+  const withFooter = (await send<Template>("POST", `${yuva}/logo`, { slot: "footer", dataBase64: "iVBORw0KGgo=" }, "admin")).value;
+  assert.ok(withFooter.footerArtworkUrl);
+  const hidden = (await send<Template>("PATCH", yuva, {
+    name: withFooter.name, settings: { ...withFooter.settings, display: { mcqInstructions: false, time: false, set: false } },
+    version: withFooter.version,
+  }, "admin")).value;
+  assert.match(hidden.footerArtworkUrl ?? "", /\/logo\/footer\?v=/);
+  await send("GET", `${yuva}/logo/footer`);
+  assert.equal((await renderBranded()).footerArtwork, hidden.footerArtworkUrl);
+  await send("POST", `${yuva}/logo`, { slot: "footer", remove: true }, "admin");
+  assert.equal((await renderBranded()).footerArtwork, yuvaArtwork.footer);
+  const flagAtCentre = (await send<Template>("PATCH", yuva, {
+    name: hidden.name,
+    settings: { ...hidden.settings, artwork: { left: { enabled: false }, footer: { position: "watermark", x: 65, y: 40, size: 30, opacity: 20 } } },
+  }, "admin")).value;
+  assert.deepEqual((await renderBranded()).logos, [{ url: yuvaArtwork.right, position: "right" }]);
+  assert.equal((await renderBranded()).footerArtwork, undefined);
+  assert.deepEqual((await renderBranded()).watermarks, [{
+    slot: "footer", url: yuvaArtwork.footer, x: 65, y: 40, size: 30, opacity: 20,
+  }]);
+  await send("PATCH", yuva, { settings: { ...flagAtCentre.settings, artwork: { footer: { position: "watermark", x: 90 } } } }, "admin", 422);
+  await send("PATCH", yuva, { name: hidden.name, settings: hidden.settings }, "admin");
+  const untitled = (await send<Paper>("POST", "/papers", { ...gen, details: { title: " " } })).value;
+  assert.equal(untitled.title, untitled.publicId);
+  assert.equal((await send<Render>("GET", `/papers/${untitled.id}/render-model?set=A&kind=question_paper`)).value.paper.title, "");
+  const untitledCopy = (await send<Paper>("POST", `/papers/${untitled.id}/duplicate`)).value;
+  assert.equal(untitledCopy.title, untitledCopy.publicId);
+  assert.equal(untitledCopy.details.title, "");
+  assert.equal(branded.items.find((item) => item.section === "descriptive")?.answerLines, 5);
+  const brandedPath = `/papers/${branded.id}`;
+  const secondDescriptive = (await send<QuestionView>("POST", "/questions", {
+    type: "descriptive", stem: "Explain how clouds form.", language: "en", difficulty: 4, modelAnswer: "Water vapour condenses.", marks: 4,
+  })).value;
+  const withAdded = (await send<Paper>("POST", `${brandedPath}/items`, { questionIds: [secondDescriptive.id] })).value;
+  assert.deepEqual(withAdded.items.filter((item) => item.section === "descriptive").map((item) => item.answerLines), [5, 5]);
+  const renderLines = async (set: string, kind: string) => (await send<Render>("GET", `${brandedPath}/render-model?set=${set}&kind=${kind}`))
+    .value.sections.at(-1)?.items.map((item) => item.answerLines);
+  assert.deepEqual(await renderLines("B", "question_paper"), [5, 5]);
+  assert.deepEqual(await renderLines("B", "answer_key"), [undefined, undefined]);
+  for (const bad of [31, -1, 1.5]) await send("PATCH", brandedPath, { details: branded.details, answerLines: bad }, "alice", 422);
+  const descriptive = withAdded.items.find((item) => item.section === "descriptive");
+  assert.ok(descriptive);
+  await send("PATCH", `${brandedPath}/items/${descriptive.id}`, { answerLines: 3 }, "alice", 422);
+  const withoutLines = (await send<Paper>("PATCH", brandedPath, { details: branded.details, answerLines: 0 })).value;
+  assert.ok(withoutLines.items.every((item) => item.answerLines === 0));
+  assert.deepEqual(await renderLines("A", "question_paper"), [undefined, undefined]);
+  const uploaded = (await send<Template>("POST", `${yuva}/logo`, { slot: "left", dataBase64: "iVBORw0KGgo=" }, "admin")).value;
+  await send("POST", `${yuva}/logo`, { slot: "right", remove: true }, "admin");
+  await app.startup();
+  const afterRestart = (await send<Template[]>("GET", "/templates")).value.filter(({ name }) => name === "Yuva Brigade");
+  assert.equal(afterRestart.length, 1);
+  assert.match(uploaded.logoUrls.left ?? "", /^\/api\/v1\/templates\//);
+  assert.deepEqual(afterRestart[0].logoUrls, { left: `/api/v1${yuva}/logo/left?v=${afterRestart[0].version}`, right: null });
+  assert.deepEqual((await renderBranded()).logos, [{ url: afterRestart[0].logoUrls.left, position: "left" }]);
+  await send("GET", `${yuva}/logo/left`, undefined, "alice");
   let paper = (await send<Paper>("POST", "/papers/generate", gen)).value;
   const repeated = (await send<Paper>("POST", "/papers", gen)).value;
   const picked = (value: Paper) => value.items.map((item) => item.questionId);
   assert.deepEqual(picked(paper), picked(repeated));
   assert.deepEqual(paper.sets, ["A", "B", "C"]);
   assert.equal(paper.templateId, template.id);
-  assert.equal(paper.items.at(-1)?.answerLines, 9);
+  assert.equal(paper.items.at(-1)?.answerLines, 0);
   assert.equal(paper.items[0].negativeMark, .35);
   assert.match(paper.generationNotes[0], /taken from level 4/);
   const insufficient = (await send<{ error: { code: string } }>("POST", "/papers",
@@ -178,6 +254,57 @@ test("papers, templates and blueprints round-trip on the HTTP API and migrated S
   const copy = (await send<Paper>("POST", `${path}/duplicate`, undefined, "bob")).value;
   assert.equal(copy.title, `${paper.title} (copy)`);
   await send("DELETE", `/papers/${copy.id}`, undefined, "bob", 204);
+
+  const manual = { selectionMode: "manual", pinnedQuestionIds: bank.slice(0, 3).map((q) => q.id), sets: 3, seed: 42, details: { title: "Marking rules" } };
+  const models = async (id: string) => Promise.all(["A", "B", "C"].map(async (set) =>
+    (await send<Render>("GET", `/papers/${id}/render-model?set=${set}&kind=answer_key`)).value.sections[0].items));
+  const stems = (items: Render["sections"][number]["items"]) => items.map(({ text }) => text);
+  for (const [shuffleQuestions, shuffleOptions] of [[false, true], [true, false], [false, false]]) {
+    const generated = (await send<Paper>("POST", "/papers", { ...manual, shuffleQuestions, shuffleOptions })).value;
+    const [setA, ...later] = await models(generated.id);
+    assert.equal(later.some((set) => JSON.stringify(stems(set)) !== JSON.stringify(stems(setA))), shuffleQuestions);
+    const byText = new Map(setA.map((item) => [item.text, item.options?.map(({ text }) => text)]));
+    assert.equal(later.some((set) => set.some((item) => JSON.stringify(item.options?.map(({ text }) => text)) !== JSON.stringify(byText.get(item.text)))), shuffleOptions);
+    for (const item of [setA, ...later].flat()) {
+      assert.deepEqual(item.answer?.labels, item.options?.filter(({ text }) => text === "Yes").map(({ label }) => label));
+    }
+  }
+
+  const fixed = { ...manual, marksOverride: { mcq: 2, descriptive: 0 }, shuffleQuestions: false, shuffleOptions: false };
+  const excessive = (await send<{ error: { details: { field: string; message: string }[] } }>("POST", "/papers",
+    { ...fixed, negativeMarkOverride: 3 }, "alice", 422)).value;
+  assert.equal(excessive.error.details[0].field, "negativeMarkOverride");
+  assert.match(excessive.error.details[0].message, /exceeds its 2 available marks/);
+
+  const off = (await send<Paper>("POST", "/papers", { ...fixed, negativeMarkOverride: 0 })).value;
+  assert.ok(off.items.every((item) => item.negativeMark === 0));
+  let percent = (await send<Paper>("POST", "/papers", { ...fixed, negativeMarkMode: "percentage", negativeMarkOverride: 25 })).value;
+  assert.deepEqual(percent.items.map(({ marks, negativeMark }) => [marks, negativeMark]), [[2, .5], [2, .5], [2, .5]]);
+  const percentPath = `/papers/${percent.id}`;
+  percent = (await send<Paper>("PATCH", `${percentPath}/items/${percent.items[2].id}`, { marks: 800 })).value;
+  assert.equal(percent.items[2].negativeMark, 200);
+  percent = (await send<Paper>("POST", `${percentPath}/items`, { questionIds: [bank[3].id] })).value;
+  assert.deepEqual(percent.items.map(({ negativeMark }) => negativeMark), [.5, .5, 200, .5]);
+  const percentCopy = (await send<Paper>("POST", `${percentPath}/duplicate`)).value;
+  assert.deepEqual(percentCopy.items.map(({ negativeMark }) => negativeMark), [.5, .5, 200, .5]);
+  const [percentSetA, percentSetB] = await models(percentCopy.id);
+  assert.deepEqual(stems(percentSetA), stems(percentSetB));
+  assert.deepEqual(percentSetA.map(({ negativeMark }) => negativeMark), [.5, .5, 200, .5]);
+
+  const session = (await send<{ id: string; code: string }>("POST", "/rooms", {
+    paperId: percent.id, resultsVisibility: "immediate", shuffleQuestions: false, shuffleOptions: false,
+  })).value;
+  await send("POST", `/rooms/${session.id}/open`);
+  assert.equal((await send<{ hasQuestionDeductions: boolean }>("GET", `/join/${session.code}`)).value.hasQuestionDeductions, true);
+  const { attemptId } = (await send<{ attemptId: string }>("POST", `/join/${session.code}`, {}, "learner")).value;
+  await send("PATCH", `/attempts/${attemptId}/answers`, {
+    answers: { [percent.items[0].id]: { sel: [0] }, [percent.items[1].id]: { sel: [1] } },
+  }, "learner");
+  const graded = (await send<{ result: { totalScore: number; questions: { awarded: number }[] } }>("POST",
+    `/attempts/${attemptId}/submit`, {}, "learner")).value.result;
+  assert.equal(graded.totalScore, 1.5);
+  assert.deepEqual(graded.questions.map(({ awarded }) => awarded), [2, -.5, 0, 0]);
+
   await send("POST", `${tpl}/logo`, { slot: "left", remove: true });
   await send("GET", `${tpl}/logo/left`, undefined, "alice", 404);
   await send("PUT", "/templates/personal-default", {}, "alice", 204);

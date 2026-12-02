@@ -1,5 +1,4 @@
--- 0001_initial_schema.sql  (schema_version 1, specification v1.2 Appendix A)
--- Frozen after the first deployment: every later change goes into a new numbered migration.
+-- Fresh-install baseline (schema_version 9). Do not apply to an existing database.
 -- Conventions: ids are UUIDv7 strings; timestamps are UTC ISO-8601 strings (2026-11-25T10:40:35.123Z);
 -- booleans are INTEGER 0/1; JSON is TEXT checked with json_valid(). D1 enforces foreign keys by default.
 -- Free-plan rule: every index costs one extra row written per insert, so only indexes that
@@ -21,9 +20,8 @@ CREATE TABLE users (
   id                    TEXT PRIMARY KEY,
   email                 TEXT NOT NULL,
   full_name             TEXT NOT NULL,
-  password_hash         TEXT NOT NULL,
-  password_scheme       TEXT NOT NULL CHECK (password_scheme IN ('plain','pbkdf2_sha256','argon2id')),
-  role                  TEXT NOT NULL CHECK (role IN ('admin','manager','setter','student')),
+  password              TEXT,
+  role                  TEXT NOT NULL CHECK (role IN ('admin','setter','student')),
   status                TEXT NOT NULL DEFAULT 'active'
                           CHECK (status IN ('unverified','pending','active','locked','disabled')),
   roll_number           TEXT,
@@ -172,10 +170,27 @@ CREATE TABLE questions (
   updated_at TEXT NOT NULL, updated_by TEXT REFERENCES users(id),
   deleted_at TEXT, deleted_by TEXT REFERENCES users(id),
   version INTEGER NOT NULL DEFAULT 1,
+  negative_mark REAL NOT NULL DEFAULT 0 CHECK (negative_mark BETWEEN 0 AND 100),
+  language TEXT NOT NULL DEFAULT 'und',
   CHECK ((type = 'descriptive' AND options_json IS NULL) OR (type <> 'descriptive' AND options_json IS NOT NULL))
 );
 CREATE UNIQUE INDEX ux_questions_hash_active ON questions(content_hash) WHERE deleted_at IS NULL;
 CREATE INDEX ix_questions_pick ON questions(type, difficulty) WHERE deleted_at IS NULL AND status = 'active';
+CREATE INDEX ix_questions_language ON questions(language) WHERE deleted_at IS NULL;
+
+CREATE TABLE question_subjects (
+  question_id TEXT NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  subject_id TEXT NOT NULL REFERENCES subjects(id),
+  PRIMARY KEY (question_id, subject_id)
+);
+CREATE INDEX ix_question_subjects_subject ON question_subjects(subject_id, question_id);
+
+CREATE TABLE question_topics (
+  question_id TEXT NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  topic_id TEXT NOT NULL REFERENCES topics(id),
+  PRIMARY KEY (question_id, topic_id)
+);
+CREATE INDEX ix_question_topics_topic ON question_topics(topic_id, question_id);
 
 CREATE TABLE question_tags (
   question_id TEXT NOT NULL REFERENCES questions(id),
@@ -194,29 +209,6 @@ CREATE TABLE question_versions (
   UNIQUE (question_id, version_no)
 );
 
--- ---------- Editable test tables (same columns as the Excel sheets) ----------
-CREATE TABLE test_mcq_questions (
-  id TEXT PRIMARY KEY,
-  sl_no INTEGER, question TEXT NOT NULL,
-  option_1 TEXT, option_2 TEXT, option_3 TEXT, option_4 TEXT, option_5 TEXT, option_6 TEXT,
-  correct_answer TEXT, difficulty INTEGER CHECK (difficulty BETWEEN 1 AND 5), marks REAL,
-  notes TEXT, subject TEXT, topic TEXT, tags TEXT, explanation TEXT, source TEXT,
-  promoted_question_id TEXT REFERENCES questions(id),
-  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-  deleted_at TEXT, deleted_by TEXT REFERENCES users(id),
-  version INTEGER NOT NULL DEFAULT 1
-);
-CREATE TABLE test_descriptive_questions (
-  id TEXT PRIMARY KEY,
-  sl_no INTEGER, question TEXT NOT NULL, answer TEXT,
-  difficulty INTEGER CHECK (difficulty BETWEEN 1 AND 5), marks REAL,
-  notes TEXT, subject TEXT, topic TEXT, tags TEXT, source TEXT,
-  promoted_question_id TEXT REFERENCES questions(id),
-  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-  deleted_at TEXT, deleted_by TEXT REFERENCES users(id),
-  version INTEGER NOT NULL DEFAULT 1
-);
-
 -- ---------- Templates and papers ----------
 CREATE TABLE templates (
   id               TEXT PRIMARY KEY,
@@ -228,9 +220,15 @@ CREATE TABLE templates (
   created_at TEXT NOT NULL, created_by TEXT NOT NULL REFERENCES users(id),
   updated_at TEXT NOT NULL, updated_by TEXT REFERENCES users(id),
   deleted_at TEXT, deleted_by TEXT REFERENCES users(id),
-  version INTEGER NOT NULL DEFAULT 1
+  version INTEGER NOT NULL DEFAULT 1,
+  admin_created INTEGER NOT NULL DEFAULT 1 CHECK (admin_created IN (0, 1))
 );
 CREATE UNIQUE INDEX ux_templates_default ON templates(is_default) WHERE is_default = 1 AND deleted_at IS NULL;
+
+CREATE TABLE personal_template_defaults (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  template_id TEXT NOT NULL REFERENCES templates(id) ON DELETE CASCADE
+);
 
 CREATE TABLE blueprints (
   id TEXT PRIMARY KEY,
@@ -264,7 +262,8 @@ CREATE TABLE papers (
   created_at TEXT NOT NULL, created_by TEXT NOT NULL REFERENCES users(id),
   updated_at TEXT NOT NULL, updated_by TEXT REFERENCES users(id),
   deleted_at TEXT, deleted_by TEXT REFERENCES users(id),
-  version INTEGER NOT NULL DEFAULT 1
+  version INTEGER NOT NULL DEFAULT 1,
+  negative_mark_override REAL CHECK (negative_mark_override BETWEEN 0 AND 100)
 );
 CREATE INDEX ix_papers_library ON papers(created_by, created_at) WHERE deleted_at IS NULL;
 
@@ -287,9 +286,12 @@ CREATE TABLE paper_items (
   is_edited           INTEGER NOT NULL DEFAULT 0,
   answer_lines        INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-  deleted_at TEXT, deleted_by TEXT REFERENCES users(id)
+  deleted_at TEXT, deleted_by TEXT REFERENCES users(id),
+  negative_mark REAL NOT NULL DEFAULT 0 CHECK (negative_mark BETWEEN 0 AND 100),
+  language TEXT NOT NULL DEFAULT 'und'
 );
 CREATE INDEX ix_paper_items_paper ON paper_items(paper_id) WHERE deleted_at IS NULL;
+CREATE INDEX ix_paper_items_paper_language ON paper_items(paper_id, language) WHERE deleted_at IS NULL;
 
 CREATE TABLE paper_sets (
   id         TEXT PRIMARY KEY,
@@ -337,6 +339,7 @@ CREATE TABLE rooms (
   updated_at TEXT NOT NULL, updated_by TEXT REFERENCES users(id),
   deleted_at TEXT, deleted_by TEXT REFERENCES users(id),
   version INTEGER NOT NULL DEFAULT 1,
+  use_question_deductions INTEGER NOT NULL DEFAULT 0 CHECK (use_question_deductions IN (0, 1)),
   CHECK (opens_at IS NULL OR closes_at IS NULL OR closes_at > opens_at)
 );
 CREATE UNIQUE INDEX ux_rooms_code_active ON rooms(code) WHERE deleted_at IS NULL;
@@ -372,6 +375,29 @@ CREATE TABLE attempts (
 CREATE INDEX ix_attempts_room ON attempts(room_id, status);
 CREATE INDEX ix_attempts_user ON attempts(user_id) WHERE user_id IS NOT NULL;
 
+-- ---------- Teacher sharing ----------
+CREATE TABLE teacher_groups (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL COLLATE NOCASE UNIQUE
+);
+
+CREATE TABLE teacher_group_members (
+  group_id TEXT NOT NULL REFERENCES teacher_groups(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (group_id, user_id)
+);
+CREATE INDEX ix_teacher_group_members_user ON teacher_group_members(user_id, group_id);
+
+CREATE TABLE staff_shares (
+  resource TEXT NOT NULL CHECK (resource IN ('papers', 'rooms', 'templates')),
+  resource_id TEXT NOT NULL,
+  target_type TEXT NOT NULL CHECK (target_type IN ('teacher', 'group')),
+  target_id TEXT NOT NULL,
+  permission TEXT NOT NULL CHECK (permission IN ('view', 'edit', 'grade')),
+  PRIMARY KEY (resource, resource_id, target_type, target_id, permission),
+  CHECK (resource = 'rooms' OR permission <> 'grade')
+);
+
 -- ---------- Audit ----------
 CREATE TABLE audit_logs (
   id           TEXT PRIMARY KEY,
@@ -388,5 +414,12 @@ CREATE TABLE audit_logs (
 );
 CREATE INDEX ix_audit_entity ON audit_logs(entity_type, entity_id);
 
-INSERT INTO app_meta(key, value, updated_at) VALUES ('schema_version', '1', strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+INSERT INTO app_meta(key, value, updated_at) VALUES
+  ('schema_version', '9', strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  ('settings.difficulty_table', '{"1":[50,30,15,5,0],"2":[30,35,20,10,5],"3":[10,20,40,20,10],"4":[5,10,20,35,30],"5":[0,5,15,30,50]}', strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  ('settings.self_registration_enabled', 'true', strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  ('settings.draft_retention_days', '14', strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  ('settings.purge_enabled', 'false', strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  ('settings.purge_after_days', '180', strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  ('read_only', 'false', strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 INSERT INTO counters(name, value) VALUES ('paper_public_id', 0);

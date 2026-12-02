@@ -21,6 +21,7 @@ export function Player({ attemptId }: { attemptId: string }): JSX.Element {
   const [review, setReview] = useState<string[]>([]);
   const [visited, setVisited] = useState<Set<string>>(new Set());
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [checkingResults, setCheckingResults] = useState(false);
   const pending = useRef<Record<string, AnswerValue>>({});
   const inFlight = useRef<Promise<boolean> | null>(null);
   const submitting = useRef(false);
@@ -36,7 +37,7 @@ export function Player({ attemptId }: { attemptId: string }): JSX.Element {
   const reviewKey = `${backupKey}-review`;
   const visitedKey = `${backupKey}-visited`;
 
-  const load = useCallback(async (): Promise<void> => {
+  const load = useCallback(async (checkResults = false): Promise<void> => {
     try {
       const a = await get<Attempt>(`/attempts/${attemptId}`);
       const receivedAt = Date.now();
@@ -59,9 +60,11 @@ export function Player({ attemptId }: { attemptId: string }): JSX.Element {
         pending.current = {};
       }
     } catch (e) {
-      setError(e);
+      if (checkResults && !(e instanceof ApiError && (e.status === 401 || e.status === 404))) {
+        toast(errorMessage(e), { tone: "error" });
+      } else setError(e);
     }
-  }, [attemptId, backupKey, reviewKey, visitedKey]);
+  }, [attemptId, backupKey, reviewKey, visitedKey, toast]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -182,7 +185,17 @@ export function Player({ attemptId }: { attemptId: string }): JSX.Element {
   }
   if (!att) return <Loading label="Loading your test" />;
 
-  if (att.status !== "in_progress") return <ResultView att={att} answers={answers} loggedIn={!!user} />;
+  if (att.status !== "in_progress") {
+    const checkResults = async (): Promise<void> => {
+      setCheckingResults(true);
+      try {
+        await load(true);
+      } finally {
+        setCheckingResults(false);
+      }
+    };
+    return <ResultView att={att} answers={answers} loggedIn={!!user} checkingResults={checkingResults} onCheck={() => void checkResults()} />;
+  }
 
   const q = att.questions[idx];
   const setAnswer = (v: AnswerValue): void => {
@@ -302,7 +315,9 @@ function questionStatus(answered: boolean, marked: boolean, visited: boolean) {
   return visited ? questionStatuses.unanswered : questionStatuses.unvisited;
 }
 
-function ResultView({ att, answers, loggedIn }: { att: Attempt; answers: Record<string, AnswerValue>; loggedIn: boolean }): JSX.Element {
+function ResultView({ att, answers, loggedIn, checkingResults, onCheck }: {
+  att: Attempt; answers: Record<string, AnswerValue>; loggedIn: boolean; checkingResults: boolean; onCheck: () => void;
+}): JSX.Element {
   const r = att.result;
   const page = useListPage(att.questions, 10);
   const byID = new Map(r?.questions.map((question) => [question.itemId, question]));
@@ -311,8 +326,13 @@ function ResultView({ att, answers, loggedIn }: { att: Attempt; answers: Record<
       <main className="card" style={{ width: "min(860px, 100%)" }}>
         <h1>{att.roomTitle}</h1>
         <div className="alert success">Your answers have been submitted{att.submittedAt ? ` at ${new Date(att.submittedAt).toLocaleString()}` : ""}.</div>
+        <div className="row between">
+          <h2>Test results</h2>
+          {att.resultsVisibility !== "never" && (!r || r.pendingGrading)
+            ? <Button busy={checkingResults} onClick={onCheck}>Check for updates</Button> : null}
+        </div>
         {!r ? (
-          <p>{att.resultsVisibility === "never" ? "Results are not shown for this test." : "Results will be available after the session closes."}</p>
+          <p role="status">{att.resultsVisibility === "never" ? "Results are not shown for this test." : "Results will be available after the session closes."}</p>
         ) : (
           <>
             <div className="grid cols-3" style={{ marginBottom: 16 }}>
@@ -347,7 +367,12 @@ function ResultView({ att, answers, loggedIn }: { att: Attempt; answers: Record<
             })}
           </>
         )}
-        <div className="row">{loggedIn ? <Link className="btn primary" to="/my-tests">My tests</Link> : <Link className="btn" to="/join">Back to join page</Link>}</div>
+        {att.guest ? (
+          <>
+            <p className="small muted">To check this attempt later or on another device, use your resume key with session code <strong>{att.roomCode}</strong>.</p>
+            <Link className="btn" to={`/join/${encodeURIComponent(att.roomCode)}?resume=1`}>Back to session</Link>
+          </>
+        ) : <div className="row">{loggedIn ? <Link className="btn primary" to="/my-tests">My tests</Link> : <Link className="btn" to="/join">Back to join page</Link>}</div>}
       </main>
     </div>
   );

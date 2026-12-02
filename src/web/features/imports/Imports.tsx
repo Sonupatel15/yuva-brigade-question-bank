@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type DragEvent } from "react";
 import { Icon } from "../../components/icons";
-import { Badge, Button, Empty, ErrorState, Loading, PageHead, Pagination, StatusBadge, Tabs, useUi } from "../../components/ui";
+import { Badge, Button, Empty, ErrorState, HelpTip, Loading, PageHead, Pagination, StatusBadge, Tabs, useUi } from "../../components/ui";
 import { errorMessage, get, post } from "../../lib/api";
 import { downloadBlob, fmtDateTime, sha256Hex } from "../../lib/format";
 import { useApi, useCursorPage, useListPage } from "../../lib/hooks";
@@ -220,6 +220,10 @@ export function ImportWizard(): JSX.Element {
             e.currentTarget.value = "";
             if (selected) void pick(selected);
           }} />
+          <div className="row help-row">
+            <span className="small muted">Blank marks: 1 per MCQ and 5 per descriptive question.</span>
+            <HelpTip topic="Spreadsheet defaults">You can leave the Marks column blank or omit it. Blank difficulty defaults to 3, and blank negative marks mean no deduction.</HelpTip>
+          </div>
           {parsed?.warnings.length ? <div className="alert info" style={{ marginTop: 12 }}>{parsed.warnings.join(" ")}</div> : null}
           {previous.length ? (
             <div className="alert warn" style={{ marginTop: 12 }}>

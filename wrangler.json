@@ -13,47 +13,46 @@
     "not_found_handling": "none",
     "run_worker_first": ["/api", "/api/*"]
   },
-  "triggers": {
-    "crons": ["*/30 * * * *", "0 2 * * *"]
-  },
-  "vars": {
-    "APP_ENV": "local",
-    "PUBLIC_ORIGIN": "http://localhost:8788",
-    "MIN_SCHEMA_VERSION": "8",
-    "MAIL_MODE": "log"
-  },
-  "d1_databases": [
-    {
-      "binding": "DB",
-      "database_name": "qp-local",
-      "database_id": "00000000-0000-0000-0000-000000000000",
-      "migrations_dir": "db/migrations"
-    }
-  ],
-  "r2_buckets": [
-    {
-      "binding": "FILES",
-      "bucket_name": "qp-files-local"
-    }
-  ],
   "env": {
+    "dev": {
+      "name": "qp-platform-local",
+      "vars": {
+        "APP_ENV": "dev",
+        "COOKIE_SECURE": "true",
+        "MIN_SCHEMA_VERSION": "9",
+        "SELF_REGISTRATION_ENABLED": "true",
+        "MAIL_MODE": "log"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "qp-preview",
+          "database_id": "c53230af-1bbd-49f2-b231-8bdd4f481b69",
+          "migrations_dir": "db/migrations"
+        }
+      ],
+      "r2_buckets": [
+        {
+          "binding": "FILES",
+          "bucket_name": "qp-files-preview"
+        }
+      ]
+    },
     "production": {
       "name": "qp-platform",
       "workers_dev": true,
       "preview_urls": true,
+      "triggers": {
+        "crons": ["*/30 * * * *", "0 2 * * *"]
+      },
       "vars": {
         "APP_ENV": "production",
         "PUBLIC_ORIGIN": "https://qp-platform.sonupatel.workers.dev",
-        "MIN_SCHEMA_VERSION": "8",
-        "PASSWORD_HASHING_ENABLED": "false",
-        "PASSWORD_SCHEME": "pbkdf2_sha256",
-        "PBKDF2_ITERATIONS": "100000",
+        "MIN_SCHEMA_VERSION": "9",
         "SELF_REGISTRATION_ENABLED": "true",
         "MAIL_MODE": "smtp",
         "SMTP_HOST": "smtp.gmail.com",
-        "SMTP_PORT": "465",
-        "BOOTSTRAP_ADMINS": "[{\"email\":\"sonu.patel@jtdfoundation.org\",\"password\":\"REPLACE_WITH_NEW_PASSWORD\",\"fullName\":\"Sonu Patel\",\"mustChangePassword\":false},{\"email\":\"admin@jtdfoundation.org\",\"password\":\"REPLACE_WITH_NEW_PASSWORD\",\"fullName\":\"Administrator\",\"mustChangePassword\":false}]",
-        "MAIL_SENDERS": "[{\"email\":\"itfstorage2@jtdfoundation.org\",\"appPassword\":\"REPLACE_WITH_NEW_APP_PASSWORD_1\",\"displayName\":\"Yuva Brigade Question Bank\"},{\"email\":\"itfstorage3@jtdfoundation.org\",\"appPassword\":\"REPLACE_WITH_NEW_APP_PASSWORD_2\",\"displayName\":\"Yuva Brigade Question Bank\"}]"
+        "SMTP_PORT": "465"
       },
       "d1_databases": [
         {
@@ -71,13 +70,9 @@
       ],
       "previews": {
         "vars": {
-          "APP_ENV": "staging",
-          "PUBLIC_ORIGIN": "https://preview.example.test",
+          "APP_ENV": "dev",
           "COOKIE_SECURE": "true",
-          "MIN_SCHEMA_VERSION": "8",
-          "PASSWORD_HASHING_ENABLED": "true",
-          "PASSWORD_SCHEME": "pbkdf2_sha256",
-          "PBKDF2_ITERATIONS": "100000",
+          "MIN_SCHEMA_VERSION": "9",
           "SELF_REGISTRATION_ENABLED": "true",
           "MAIL_MODE": "log"
         },

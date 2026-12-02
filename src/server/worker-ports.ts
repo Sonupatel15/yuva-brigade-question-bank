@@ -63,11 +63,12 @@ export function r2Files(bucket: R2Bucket): Files {
 }
 
 export function workerSmtp(env: Env): Transport {
-  if (env.MAIL_MODE === "smtp" && Number(env.SMTP_PORT || "465") !== 465) {
-    throw new Error("Workers SMTP requires port 465 (implicit TLS)");
+  const hostname = env.SMTP_HOST?.trim();
+  if (env.MAIL_MODE === "smtp" && (!hostname || env.SMTP_PORT !== "465")) {
+    throw new Error("Workers SMTP requires SMTP_HOST and SMTP_PORT=465 (implicit TLS)");
   }
-  const hostname = env.SMTP_HOST || "smtp.gmail.com";
   return async (sender, message) => {
+    if (!hostname) throw new Error("SMTP_HOST is required to send mail");
     if (!/^[^\s<>]+@[^\s<>]+$/.test(message.to) || !/^[^\s<>]+@[^\s<>]+$/.test(sender.email)) {
       throw new Error("Invalid SMTP address");
     }

@@ -50,6 +50,7 @@ export function TextField(props: {
   rows?: number;
   min?: number;
   max?: number;
+  maxLength?: number;
   step?: string;
   autoFocus?: boolean;
   disabled?: boolean;
@@ -60,6 +61,7 @@ export function TextField(props: {
     value: props.value,
     required: props.required,
     placeholder: props.placeholder,
+    maxLength: props.maxLength,
     disabled: props.disabled,
     autoFocus: props.autoFocus,
     "aria-invalid": props.error ? true : undefined,
@@ -97,6 +99,36 @@ export function Check({ label, checked, onChange, disabled }: { label: ReactNode
       <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
       <span>{label}</span>
     </label>
+  );
+}
+
+export function HelpTip({ topic, children }: { topic: string; children: ReactNode }): JSX.Element {
+  const id = useId();
+  const tip = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (!visible) return;
+    const dismissOnEscape = (event: KeyboardEvent): void => { if (event.key === "Escape") setVisible(false); };
+    const dismissOutside = (event: PointerEvent): void => {
+      if (event.target instanceof Node && !tip.current?.contains(event.target)) setVisible(false);
+    };
+    document.addEventListener("keydown", dismissOnEscape);
+    document.addEventListener("pointerdown", dismissOutside);
+    return () => {
+      document.removeEventListener("keydown", dismissOnEscape);
+      document.removeEventListener("pointerdown", dismissOutside);
+    };
+  }, [visible]);
+  return (
+    <span className="help-tip" ref={tip}
+      onPointerEnter={(event) => { if (event.pointerType === "mouse") setVisible(true); }}
+      onPointerLeave={(event) => { if (!event.currentTarget.contains(event.currentTarget.ownerDocument.activeElement)) setVisible(false); }}>
+      <button type="button" className="help-tip-trigger" aria-label={`Help: ${topic}`} aria-describedby={id}
+        onFocus={() => setVisible(true)} onBlur={() => setVisible(false)} onClick={() => setVisible(true)}>
+        <Icon name="info" size={18} />
+      </button>
+      <span id={id} role="tooltip" className="help-tip-message" hidden={!visible}>{children}</span>
+    </span>
   );
 }
 

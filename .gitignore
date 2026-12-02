@@ -24,6 +24,8 @@ test-results/
 .env.*
 !.env.example
 .*.vars
+.prod.vars.*
+!.prod.vars.example
 *.key
 *.pem
 .data/

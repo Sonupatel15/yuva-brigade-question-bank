@@ -150,6 +150,8 @@ export function parseCsv(text: string): SheetRows {
   let row: string[] = [];
   let field = "";
   let quoted = false;
+  let closedQuote = false;
+  const invalidQuotes = () => new Error(`CSV row ${rows.length + 1} has invalid quotes. Wrap cells containing commas in double quotes and double any quotes inside a quoted cell.`);
   const t = text.replace(/^\uFEFF/, "");
   for (let i = 0; i < t.length; i++) {
     const ch = t[i];
@@ -157,21 +159,31 @@ export function parseCsv(text: string): SheetRows {
       if (ch === '"' && t[i + 1] === '"') {
         field += '"';
         i++;
-      } else if (ch === '"') quoted = false;
-      else field += ch;
-    } else if (ch === '"') quoted = true;
-    else if (ch === ",") {
+      } else if (ch === '"') {
+        quoted = false;
+        closedQuote = true;
+      } else field += ch;
+    } else if (ch === '"') {
+      if (field || closedQuote) throw invalidQuotes();
+      quoted = true;
+    } else if (ch === ",") {
       row.push(field);
       field = "";
+      closedQuote = false;
     } else if (ch === "\n" || ch === "\r") {
       if (ch === "\r" && t[i + 1] === "\n") i++;
       row.push(field);
       rows.push(row);
       row = [];
       field = "";
-    } else field += ch;
+      closedQuote = false;
+    } else {
+      if (closedQuote) throw invalidQuotes();
+      field += ch;
+    }
   }
-  if (field !== "" || row.length) {
+  if (quoted) throw invalidQuotes();
+  if (field !== "" || closedQuote || row.length) {
     row.push(field);
     rows.push(row);
   }

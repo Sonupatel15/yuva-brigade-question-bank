@@ -9,13 +9,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: pnpm }
+        with: { node-version-file: .nvmrc, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - run: pnpm audit
       - run: pnpm test
       - run: pnpm cloudflare:build
-      - name: Validate the Workers bundle
-        run: pnpm exec wrangler deploy --config wrangler.json --env workers-dev --dry-run --outdir build/worker
+      - name: Validate the dev Worker bundle
+        run: node src/server/deploy.ts --env dev --dry-run
   production:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PRODUCTION_DEPLOY_ENABLED == 'true'
     needs: test
@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: pnpm }
+        with: { node-version-file: .nvmrc, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - run: pnpm cloudflare:deploy --env production
       - name: Verify the deployed site and API

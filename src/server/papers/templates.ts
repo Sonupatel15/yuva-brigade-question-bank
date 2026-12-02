@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { artworkPositions, watermarkLimits, yuvaArtwork, type ArtworkSlot } from "../../shared/paper-branding.ts";
+import { paperDisplayOptions, type PaperDisplay } from "../../shared/paper-layout.ts";
 import {
   ApiError, bool, conflict, forbidden, id, invalid, json, notFound, num, parse, stmt, str,
   type Context, type Router, type Row, type Statement,
@@ -6,12 +8,27 @@ import {
 import { staffAccess, type StaffAccess } from "../sharing.ts";
 import { flag, int, text, texts } from "./generator.ts";
 
+const yuvaTemplateId = "builtin-yuva-brigade";
+const watermarkField = (field: keyof typeof watermarkLimits) => z.number().int().min(watermarkLimits[field][0]).max(watermarkLimits[field][1]).optional();
+const artworkFields = z.object({
+  enabled: z.boolean().optional(), x: watermarkField("x"), y: watermarkField("y"),
+  size: watermarkField("size"), opacity: watermarkField("opacity"),
+});
+const logoArtwork = artworkFields.extend({ position: z.enum(["left", "centre", "right", "watermark"]).optional() }).optional();
+
 const settingsFields = z.object({
   institution: text, address: text, headerLines: texts, logoLeftPosition: text, logoRightPosition: text,
+  letterhead: z.enum(["standard", "yuva-brigade"]).default("standard"),
+  artwork: z.object({ left: logoArtwork, right: logoArtwork,
+    footer: artworkFields.extend({ position: z.enum(artworkPositions).optional() }).optional() }).default({}),
+  display: z.partialRecord(z.enum(paperDisplayOptionsKeys()), z.boolean()).default({}),
   logoScale: int, instructions: text, sectionAInstructions: text, sectionBInstructions: text, footer: text,
   pageNumbers: flag, pageSize: text, fontSize: int, optionLayout: text, showMarks: flag,
   candidateFields: texts, answerLines: int, showExplanationsInKey: flag, showNotesInKey: flag,
 });
+function paperDisplayOptionsKeys() {
+  return Object.keys(paperDisplayOptions) as (keyof PaperDisplay)[];
+}
 const settingsSchema = settingsFields.nullish().transform((v) => v ?? settingsFields.parse({}));
 type SettingsFields = z.output<typeof settingsFields>;
 type TemplateSettings = Omit<SettingsFields, "logoScale" | "headerLines" | "candidateFields"> & {
@@ -25,7 +42,7 @@ type TemplateInput = z.output<typeof inputSchema>;
 export function defaultTemplateSettings(): Omit<TemplateSettings, "headerLines"> & { headerLines: null } {
   return {
     institution: "Your Institution Name", address: "Address line", headerLines: null,
-    logoLeftPosition: "left", logoRightPosition: "right",
+    logoLeftPosition: "left", logoRightPosition: "right", letterhead: "standard", display: {}, artwork: {},
     instructions: "1. Answer all questions.\n2. Write your name and roll number clearly.\n3. Marks are shown against each question.",
     sectionAInstructions: "Choose the correct option. Where a question says so, more than one option may be correct.",
     sectionBInstructions: "Answer in your own words. Marks depend on accuracy and completeness.",
@@ -61,20 +78,36 @@ export function templateFromRow(row: Row, access: StaffAccess = noAccess) {
     Object.entries(stored ?? {}).filter(([key, value]) => (key === "logoScale" || Object.hasOwn(defaults, key)) &&
       (value !== null || key === "headerLines" || key === "candidateFields")),
   ) };
+  const key = str(row, "id"), version = num(row, "version");
+  const logoUrl = (slot: ArtworkSlot) => {
+    const storedKey = artworkKey(row, slot);
+    return storedKey === yuvaArtwork[slot] ? storedKey
+      : storedKey ? `/api/v1/templates/${key}/logo/${slot}?v=${version}` : null;
+  };
+  const logoUrls = { left: logoUrl("left"), right: logoUrl("right") };
   return {
-    ...access, id: str(row, "id"), name: str(row, "name"), isDefault: bool(row, "is_default"),
+    ...access, id: key, name: str(row, "name"), isDefault: bool(row, "is_default"),
     isPersonalDefault: bool(row, "is_personal_default"), adminCreated: bool(row, "admin_created"),
-    createdBy: str(row, "created_by"), updatedAt: str(row, "updated_at"), version: num(row, "version"),
-    hasLogo: { left: !!str(row, "logo_left_key"), right: !!str(row, "logo_right_key") },
+    createdBy: str(row, "created_by"), updatedAt: str(row, "updated_at"), version,
+    hasLogo: { left: !!logoUrls.left, right: !!logoUrls.right }, logoUrls, footerArtworkUrl: logoUrl("footer"),
     settings: normaliseSettings(settings),
   };
 }
 
-export async function ensureDefaultTemplate(c: Pick<Context, "db" | "now">, actorId: string): Promise<void> {
+export async function ensureBuiltInTemplates(c: Pick<Context, "db" | "now">, actorId?: string): Promise<void> {
+  actorId ??= str(await c.db.one("SELECT id FROM users WHERE role = 'admin' AND deleted_at IS NULL ORDER BY created_at, id LIMIT 1"), "id");
+  if (!actorId) return;
   const now = c.now().toISOString();
-  await c.db.exec(`INSERT INTO templates(id, name, is_default, settings_json, created_at, created_by, updated_at)
-    SELECT ?, 'Default', 1, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM templates WHERE deleted_at IS NULL)`,
-  id(), JSON.stringify(defaultTemplateSettings()), now, actorId, now);
+  const defaults = defaultTemplateSettings();
+  await c.db.batch(
+    stmt(`INSERT INTO templates(id, name, is_default, settings_json, created_at, created_by, updated_at)
+      SELECT ?, 'Default', 1, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM templates WHERE deleted_at IS NULL)`,
+    id(), JSON.stringify(defaults), now, actorId, now),
+    stmt(`INSERT INTO templates(id, name, logo_left_key, logo_right_key, settings_json, created_at, created_by, updated_at)
+      VALUES (?, 'Yuva Brigade', ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+    yuvaTemplateId, yuvaArtwork.left, yuvaArtwork.right,
+    JSON.stringify({ ...defaults, institution: "", address: "", letterhead: "yuva-brigade" }), now, actorId, now),
+  );
 }
 
 export async function loadTemplate(c: Context, key: string): Promise<Row> {
@@ -150,7 +183,9 @@ async function updateTemplate(c: Context, key: string, input: TemplateInput) {
   }
   rest.push(c.audit("templates.update", "template", key, templateFromRow(cur).settings, settings));
   const ok = await c.db.guarded(stmt(`UPDATE templates SET name = ?, settings_json = ?, updated_at = ?, updated_by = ?, version = version + 1
-      WHERE id = ? AND version = ?`, input.name.trim() || str(cur, "name"), JSON.stringify(settings),
+      WHERE id = ? AND version = ?`, input.name.trim() || str(cur, "name"), JSON.stringify({
+    ...settings, footerArtworkKey: artworkKey(cur, "footer") || undefined,
+  }),
   c.now().toISOString(), c.actor.userId, key, version), ...rest);
   if (!ok) throw versionConflict();
   return templateFromRow(await loadTemplate(c, key));
@@ -170,10 +205,16 @@ const imageType = (bytes: Uint8Array) => [0x89, 80, 78, 71, 13, 10, 26, 10].ever
   : [0xFF, 0xD8, 0xFF].every((v, i) => bytes[i] === v) ? "image/jpeg" : "";
 const logoInput = z.object({ slot: text, dataBase64: text, remove: flag });
 
+function artworkKey(row: Row, slot: ArtworkSlot) {
+  return slot === "footer"
+    ? json<{ footerArtworkKey?: string } | null>(row, "settings_json", null)?.footerArtworkKey ?? ""
+    : str(row, `logo_${slot}_key`);
+}
+
 async function uploadLogo(c: Context, template: string, input: z.output<typeof logoInput>) {
   await loadEditableTemplate(c, template);
   const { slot, dataBase64, remove } = input;
-  if (slot !== "left" && slot !== "right") throw invalid("slot", "Slot must be left or right");
+  if (slot !== "left" && slot !== "right" && slot !== "footer") throw invalid("slot", "Choose left, right, or footer");
   let key: string | null = null;
   if (!remove) {
     const comma = dataBase64.indexOf(",");
@@ -191,7 +232,8 @@ async function uploadLogo(c: Context, template: string, input: z.output<typeof l
     key = `logos/${template}/${slot}-${id()}`;
     await c.files.put(key, data, contentType);
   }
-  await c.db.batch(stmt(`UPDATE templates SET logo_${slot}_key = ?, updated_at = ?, updated_by = ?, version = version + 1 WHERE id = ?`,
+  const update = slot === "footer" ? "settings_json = json_set(settings_json, '$.footerArtworkKey', ?)" : `logo_${slot}_key = ?`;
+  await c.db.batch(stmt(`UPDATE templates SET ${update}, updated_at = ?, updated_by = ?, version = version + 1 WHERE id = ?`,
     key, c.now().toISOString(), c.actor.userId, template),
   c.audit("templates.logo", "template", template, undefined, { slot, removed: remove }));
   return templateFromRow(await loadTemplate(c, template));
@@ -200,7 +242,10 @@ async function uploadLogo(c: Context, template: string, input: z.output<typeof l
 async function getLogo(c: Context) {
   if (!isAdmin(c) && c.actor.role !== "setter") throw new ApiError(401, "unauthenticated", "Please log in");
   const row = await loadTemplate(c, c.param("id"));
-  const key = str(row, c.param("slot") === "right" ? "logo_right_key" : "logo_left_key");
+  const slot = c.param("slot");
+  if (slot !== "left" && slot !== "right" && slot !== "footer") throw notFound("Image");
+  const key = artworkKey(row, slot);
+  if (key === yuvaArtwork[slot]) return new Response(null, { status: 302, headers: { Location: key } });
   const logo = key ? await c.files.get(key) : undefined;
   if (!logo) throw notFound("Logo");
   return new Response(new Uint8Array(logo.body), {

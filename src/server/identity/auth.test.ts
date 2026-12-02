@@ -4,36 +4,41 @@ import { test } from "node:test";
 import { createRuntime } from "../app.ts";
 import { getConfig } from "../config.ts";
 import type { Env } from "../core.ts";
+import { createMail, type Sender } from "../mail.ts";
 import { openSQLite } from "../sqlite.ts";
-import { bootstrapAdmin, bootstrapAdmins, generateKey, migratePasswords, seedUsers } from "./index.ts";
-import { hashPassword, issueToken, passwordPolicy, readToken, verifyPassword } from "./crypto.ts";
+import { bootstrapAdmin, bootstrapAdmins, bootstrapConfiguredUsers, generateKey, seedUsers } from "./index.ts";
+import { issueToken, passwordPolicy, readToken } from "./crypto.ts";
 
-const hashConfig = { PASSWORD_HASHING_ENABLED: "true", PASSWORD_SCHEME: "pbkdf2_sha256", PBKDF2_ITERATIONS: "1000" };
-const encode = (hex: string) => Buffer.from(hex, "hex").toString("base64").replace(/=+$/, "");
-
-test("production allows password hashing to be off but still requires SMTP", () => {
+test("production requires SMTP", () => {
   const production = { APP_ENV: "production", PUBLIC_ORIGIN: "https://qp.example.com", JWT_PRIVATE_KEY_CURRENT: generateKey(),
-    PASSWORD_HASHING_ENABLED: "false", MAIL_MODE: "smtp" };
-  assert.equal(getConfig(production).PASSWORD_HASHING_ENABLED, "false");
+    MAIL_MODE: "smtp", SMTP_HOST: "smtp.example.test", SMTP_PORT: "465" };
+  assert.equal(getConfig(production).MAIL_MODE, "smtp");
   assert.throws(() => getConfig({ ...production, MAIL_MODE: "log" }), /Production requires SMTP/);
+  assert.throws(() => getConfig({ ...production, SMTP_HOST: undefined }), /requires SMTP_HOST and SMTP_PORT=465/);
 });
 
-test("legacy Go password encodings verify and request rehash without changing flag-off behavior", async () => {
-  const pbkdf = `$pbkdf2-sha256$i=2$c2FsdA$${encode("ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43")}`;
-  const argon = `$argon2id$v=19$m=64,t=2,p=1$c29tZXNhbHQxMjM0NTY3OA$${encode("d1dd9f4bfa15a408c1ae553f4c84aa83d73afcdb94a3b5b597e8eb201489b96b")}`;
-  assert.deepEqual(await verifyPassword(hashConfig, pbkdf, "password"), [true, true]);
-  assert.deepEqual(await verifyPassword({}, argon, "password"), [true, false]);
-  assert.deepEqual(await verifyPassword(hashConfig, argon, "password"), [true, true]);
-  assert.deepEqual(await verifyPassword(hashConfig, "plain$Secret#1", "Secret#1"), [true, true]);
-  assert.deepEqual(await verifyPassword({}, argon, "not-password"), [false, false]);
-  assert.deepEqual(await verifyPassword({}, `${pbkdf}=`, "password"), [false, false]);
-  const [stored, scheme] = await hashPassword({ PASSWORD_HASHING_ENABLED: "true" }, "Secret#1");
-  assert.equal(scheme, "argon2id");
-  assert.match(stored, /^\$argon2id\$v=19\$m=19456,t=2,p=1\$/);
-  assert.deepEqual(await verifyPassword({}, stored, "Secret#1"), [true, false]);
+test("dev previews require a signing key, HTTPS, and log-only mail", () => {
+  const dev = { APP_ENV: "dev", PUBLIC_ORIGIN: "https://branch-preview.workers.dev" };
+  assert.throws(() => getConfig(dev), /JWT_PRIVATE_KEY_CURRENT is required/);
+  const withKey = { ...dev, JWT_PRIVATE_KEY_CURRENT: generateKey() };
+  assert.equal(getConfig(withKey).COOKIE_SECURE, "true");
+  assert.throws(() => getConfig({ ...withKey, PUBLIC_ORIGIN: "http://localhost:8788" }), /requires HTTPS and secure cookies/);
+  assert.throws(() => getConfig({ ...withKey, MAIL_MODE: "smtp" }), /require log-only mail/);
+});
+test("password policy counts Unicode characters and rejects common passwords", () => {
   assert.equal(passwordPolicy("𐐷𐐷𐐷𐐷𐐷"), "Password must be 6 to 14 characters");
   assert.equal(passwordPolicy("𐐷𐐷𐐷𐐷𐐷𐐷"), "");
   assert.equal(passwordPolicy("ADMIN@123"), "This password is too common; choose another one");
+});
+
+test("the fresh-install baseline rejects an initialized database without changing its schema version", async (t) => {
+  const sql = openSQLite(":memory:");
+  t.after(() => sql.close());
+  await sql.db.exec("CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)");
+  await sql.db.exec("INSERT INTO app_meta VALUES ('schema_version', '8', '2026-11-28T15:00:00.000Z')");
+
+  assert.throws(() => sql.migrate(), /Failed to apply 0001_initial_schema_v9/);
+  assert.equal((await sql.db.one("SELECT value FROM app_meta WHERE key = 'schema_version'"))?.value, "8");
 });
 
 test("Ed25519 signs over Go-compatible claims; current and previous seed rotation, expiry and tampering work", async () => {
@@ -108,11 +113,12 @@ async function expectStatus(response: Response, status: number, errorCode?: stri
 }
 
 test("registration, resend/verification, refresh reuse, reset, lockout and logout follow the current HTTP wire", async (t) => {
-  const { client, mailToken, advance } = await fixture(t);
+  const { db, client, mailToken, advance } = await fixture(t);
   const c = client();
-  const email = "student@example.test", password = "Kaveri#77", credentials = { email, password, rememberMe: true };
+  const email = "student@example.test", password = "plain$Kaveri#7", credentials = { email, password, rememberMe: true };
   const registration = { ...credentials, email: ` ${email.toUpperCase()} `, fullName: " Ravi ", rollNumber: " 45 " };
   const generic = await expectStatus(await c.request("POST", "/auth/register", registration), 200);
+  assert.equal((await db.one("SELECT password FROM users WHERE email = ?", email))?.password, password);
   assert.deepEqual(await expectStatus(await c.request("POST", "/auth/register", registration), 200), generic);
   await expectStatus(await c.request("POST", "/auth/login", credentials), 403, "email_unverified");
   await expectStatus(await c.request("POST", "/auth/resend-verification", { email }), 200);
@@ -143,6 +149,7 @@ test("registration, resend/verification, refresh reuse, reset, lockout and logou
   assert.deepEqual(await expectStatus(await c.request("POST", "/auth/forgot-password", { email }), 200), missing);
   const reset = await mailToken(email, "password_reset");
   await expectStatus(await c.request("POST", "/auth/reset-password", { token: reset, password: "Yamuna#99" }), 200);
+  assert.equal((await db.one("SELECT password FROM users WHERE email = ?", email))?.password, "Yamuna#99");
   await expectStatus(await c.request("POST", "/auth/reset-password", { token: reset, password: "Yamuna#99" }), 422, "validation_failed");
   for (let i = 0; i < 10; i++) await expectStatus(await c.request("POST", "/auth/login", credentials), 401, "unauthenticated");
   const updated = { email, password: "Yamuna#99" };
@@ -171,8 +178,59 @@ test("BOOTSTRAP_ADMINS creates admins once, honours mustChangePassword and never
   await assert.rejects(bootstrapAdmins(runtime.system, "[{\"email\":\"x\"}]"), /BOOTSTRAP_ADMINS must be a JSON list/);
 });
 
+test("configured bootstrap creates all three roles without using defaults or overwriting accounts", async (t) => {
+  const rows = [
+    { role: "admin", email: "release-owner@example.test", fullName: "Release owner", password: "Boot#Owner6" },
+    { role: "teacher", email: "release-teacher@example.test", fullName: "Release teacher", password: "Boot#Teach7" },
+    { role: "student", email: "release-student@example.test", fullName: "Release student", password: "Boot#Study8" },
+  ];
+  const { runtime, db, client } = await fixture(t, {
+    BOOTSTRAP_USERS: JSON.stringify(rows), BOOTSTRAP_ADMIN: "true",
+  });
+  await Promise.all([bootstrapConfiguredUsers(runtime.system), bootstrapConfiguredUsers(runtime.system)]);
+  assert.equal((await db.one("SELECT count(*) AS n FROM users"))?.n, 3);
+  assert.equal((await db.one("SELECT count(*) AS n FROM audit_logs WHERE action = 'users.bootstrap_user'"))?.n, 3);
+  assert.equal((await db.one("SELECT name FROM templates WHERE is_default = 1"))?.name, "Default");
+  assert.deepEqual(await db.query("SELECT name FROM templates ORDER BY name").then((rows) => rows.map(({ name }) => name)),
+    ["Default", "Yuva Brigade"]);
+  await bootstrapConfiguredUsers({ ...runtime.system, env: { ...runtime.env, BOOTSTRAP_USERS: JSON.stringify([
+    { ...rows[1], role: "admin", password: "Changed#77" },
+  ]) } });
+  for (const { email, role, password, fullName } of rows) {
+    const login = await expectStatus(await client().request("POST", "/auth/login", { email, password }), 200);
+    assert.equal(login.role, role === "teacher" ? "setter" : role);
+    assert.equal(login.fullName, fullName);
+    assert.equal(login.mustChangePassword, true);
+    assert.equal("password" in login, false);
+  }
+});
+
+test("invalid bootstrap passwords are rejected before creating any users", async (t) => {
+  const { runtime, db } = await fixture(t, { BOOTSTRAP_USERS: JSON.stringify([
+    { role: "admin", email: "first@example.test", fullName: "First", password: "Unique#Pass" },
+    { role: "teacher", email: "second@example.test", fullName: "Second", password: "Unique#Pass" },
+  ]) });
+  await assert.rejects(bootstrapConfiguredUsers(runtime.system), /entry 2: use a unique temporary password/);
+  assert.equal((await db.one("SELECT count(*) AS n FROM users"))?.n, 0);
+});
+
+test("production SMTP requires configured sender values and passes them to the transport", async (t) => {
+  const { db, runtime } = await fixture(t);
+  const sender = { email: "smtp-sender@example.test", appPassword: "test-transport-credential", displayName: "Configured sender" };
+  const env = { APP_ENV: "production", MAIL_MODE: "smtp" };
+  assert.throws(() => createMail(db, env, runtime.system.now, async () => {}), /requires one or more MAIL_SENDERS/);
+  assert.throws(() => createMail(db, { ...env, MAIL_SENDERS: JSON.stringify([{ ...sender, displayName: undefined }]) },
+    runtime.system.now, async () => {}), /displayName \(required in production\)/);
+  const delivered: Sender[] = [];
+  const mail = createMail(db, { ...env, MAIL_SENDERS: JSON.stringify([sender]) },
+    runtime.system.now, async (configured) => { delivered.push(configured); });
+  await mail.syncSenders();
+  await mail.sendTest("recipient@example.test");
+  assert.deepEqual(delivered, [sender]);
+});
+
 test("admin bootstrap and account changes preserve permissions, invitation, statuses, and revocation", async (t) => {
-  const { runtime, db, client, mailToken } = await fixture(t, hashConfig);
+  const { runtime, db, client, mailToken } = await fixture(t);
   assert.match(await bootstrapAdmin(runtime.system), /must be changed at first login/);
   assert.match(await bootstrapAdmin(runtime.system), /already exists/);
   assert.equal(await db.one("SELECT name FROM templates WHERE is_default = 1").then((row) => row?.name), "Default");
@@ -189,6 +247,8 @@ test("admin bootstrap and account changes preserve permissions, invitation, stat
   const created = await expectStatus(await admin.request("POST", "/users", { email, fullName: "Invited", role: "setter" }), 200);
   assert.equal(created.status, "pending");
   assert.equal("permissions" in created, false);
+  assert.equal((await db.one("SELECT password FROM users WHERE id = ?", created.id))?.password, null);
+  await expectStatus(await client().request("POST", "/auth/login", { email, password: "" }), 401, "unauthenticated");
   const imported = await expectStatus(await admin.request("POST", "/users/import", { rows: [
     { email: "second@example.test", fullName: "Second", role: "student", tempPassword: "Skipped#1" },
     { email, fullName: "Repeated", role: "setter" }, { email: "bad", fullName: "", role: "student" },
@@ -222,7 +282,7 @@ test("admin bootstrap and account changes preserve permissions, invitation, stat
   await expectStatus(await admin.request("DELETE", `/users/${loggedIn.id}`), 409, "conflict");
 });
 
-test("seed accepts existing files and migration hashes only plain records using configured scheme", async (t) => {
+test("seed stores passwords directly and never overwrites existing accounts", async (t) => {
   const { runtime, db } = await fixture(t);
   const data = { users: [
     { email: "seed-admin@example.test", role: "admin" },
@@ -232,11 +292,6 @@ test("seed accepts existing files and migration hashes only plain records using 
     "seed-admin@example.test: created (admin)", "seed-author@example.test: created (setter)",
   ]);
   assert.deepEqual(await seedUsers(runtime.system, data), ["seed-admin@example.test: exists", "seed-author@example.test: exists"]);
-  await assert.rejects(migratePasswords(runtime.system), { code: "conflict" });
-  const withHashing = { ...runtime.system, env: { ...runtime.env, ...hashConfig } };
-  assert.equal(await migratePasswords(withHashing), 2);
-  assert.equal(await migratePasswords(withHashing), 0);
-  const row = await db.one("SELECT password_hash, password_scheme FROM users WHERE email = ?", "seed-author@example.test");
-  assert.equal(row?.password_scheme, "pbkdf2_sha256");
-  assert.deepEqual(await verifyPassword(withHashing.env, String(row?.password_hash), "Source#1"), [true, false]);
+  const row = await db.one("SELECT password FROM users WHERE email = ?", "seed-author@example.test");
+  assert.equal(row?.password, "Source#1");
 });

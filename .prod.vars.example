@@ -1,0 +1,62 @@
+# Cloudflare Dashboard: Workers & Pages -> qp-platform -> Settings -> Build
+# Connect this GitHub repository, then set:
+#   Production branch: main
+#   Root directory: leave blank (repository root)
+#   Build command: pnpm test && pnpm cloudflare:build
+#   Deploy command: node src/server/deploy.ts --env production
+#   Preview Builds (trusted branches only): pnpm cloudflare:preview
+#   API token: select an account-scoped token with Workers Scripts Edit and D1 Edit
+#     for migrations. Verify access to the configured R2 bindings.
+# No build variable overrides are required. Remove stale NODE_VERSION or PNPM_VERSION
+# overrides; Workers Builds reads .nvmrc (26.13.1) and package.json (pnpm 12.23.0).
+# Leave automatic dependency installation enabled. Keep GitHub Actions'
+# PRODUCTION_DEPLOY_ENABLED unset if Workers Builds owns production deployment.
+#
+# Settings -> Variables and Secrets -> Previews Base (dev only)
+#   Add JWT_PRIVATE_KEY_CURRENT as a Secret, using a distinct dev signing key.
+#   Do not copy production bootstrap accounts, signing keys, or mail credentials.
+#   wrangler.json already supplies the dev D1/R2 bindings and log-only mail.
+#
+# Settings -> Variables and Secrets -> Production
+# Add the values below as Secrets. For JSON secrets, paste only the array from [ to ],
+# without the variable name, equals sign, or surrounding single quotes.
+# Fill the blank secret values before saving. Never commit a filled-in copy.
+#
+# Already configured in wrangler.json; no need to enter these in the dashboard:
+# APP_ENV=production
+# PUBLIC_ORIGIN=https://qp-platform.sonupatel.workers.dev
+# MAIL_MODE=smtp
+# SMTP_HOST=smtp.gmail.com
+# SMTP_PORT=465
+# MIN_SCHEMA_VERSION=9
+# SELF_REGISTRATION_ENABLED=true
+# Secure cookies are inferred from the HTTPS origin.
+# Bindings: DB=qp-workers-dev; FILES=qp-files-workers-dev; ASSETS=OpenNext static assets.
+#
+# Required: keep the existing production signing key if one already exists.
+# Otherwise generate one with: pnpm cli keys generate --out jwt.key
+JWT_PRIVATE_KEY_CURRENT=''
+# Optional during signing-key rotation:
+# JWT_PRIVATE_KEY_PREVIOUS=''
+# Optional anti-bot protection: configure both values or neither.
+# Add TURNSTILE_SITE_KEY as a plain runtime variable and TURNSTILE_SECRET as a Secret.
+# TURNSTILE_SITE_KEY=''
+# TURNSTILE_SECRET=''
+
+# Optional bootstrap: the Worker creates only missing accounts. Each person must
+# change their temporary password at first sign-in. Use a different new password
+# (6 to 14 characters) per row. Remove this secret after verifying the accounts.
+BOOTSTRAP_USERS='[
+  { "role": "admin", "email": "sonu.patel@jtdfoundation.org", "fullName": "Sonu Patel", "password": "" },
+  { "role": "admin", "email": "admin1@jtdfoundation.org", "fullName": "Administrator 1", "password": "" },
+  { "role": "teacher", "email": "teacher1@jtdfoundation.org", "fullName": "Teacher 1", "password": "" },
+  { "role": "teacher", "email": "teacher2@jtdfoundation.org", "fullName": "Teacher 2", "password": "" },
+  { "role": "student", "email": "student1@jtdfoundation.org", "fullName": "Student 1", "password": "" },
+  { "role": "student", "email": "student2@jtdfoundation.org", "fullName": "Student 2", "password": "" }
+]'
+
+# Required for SMTP: revoke any previously shared app passwords and use newly issued ones.
+MAIL_SENDERS='[
+  { "email": "itfstorage2@jtdfoundation.org", "appPassword": "", "displayName": "yuva-brigade-question-bank" },
+  { "email": "itfstorage3@jtdfoundation.org", "appPassword": "", "displayName": "yuva-brigade-question-bank" }
+]'

@@ -5,6 +5,7 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { createRuntime } from "../app.ts";
 import { openSQLite } from "../sqlite.ts";
+import { importSampleBank } from "./imports.ts";
 import type { QuestionView } from "./index.ts";
 
 async function fixture(t: TestContext) {
@@ -28,13 +29,13 @@ async function fixture(t: TestContext) {
   async function api<T>(method: string, path: string, status = 200, body?: unknown): Promise<T> {
     return await (await send(method, path, status, body)).json() as T;
   }
-  await db.exec(`INSERT INTO users(id,email,full_name,password_hash,password_scheme,role,created_at,updated_at)
-    VALUES ('teacher','teacher@example.invalid','Teacher','plain$example1','plain','setter',?,?)`, now, now);
+  await db.exec(`INSERT INTO users(id,email,full_name,password,role,created_at,updated_at)
+    VALUES ('teacher','teacher@example.invalid','Teacher','example1','setter',?,?)`, now, now);
   await send("GET", "/questions", 401);
   const login = await send("POST", "/auth/login", 200, { email: "teacher@example.invalid", password: "example1" });
   cookie = login.headers.getSetCookie().find((value) => value.startsWith("qp_at="))?.split(";")[0] ?? "";
   assert.ok(cookie);
-  return { db, send, api, now };
+  return { db, send, api, now, system: runtime.system };
 }
 
 test("question filters, snapshots and duplicate hashes retain existing bank behavior", async (t) => {
@@ -128,6 +129,42 @@ test("import preview and commit detect language, classify repeats, and undo only
   assert.equal(skipped.deletedAt, now);
 });
 
+test("minimal imports default difficulty and preserve comma-containing options", async (t) => {
+  const { api } = await fixture(t);
+  const { batch } = await api<{ batch: { id: string } }>("POST", "/imports", 200, {
+    fileName: "Minimal.xlsx", fileSha256: "a".repeat(64), totalRows: 4,
+  });
+  const path = `/imports/${batch.id}`;
+  const input = {
+    mcq: [
+      { row: 2, question: "Which option names two colors, not one?", options: ["Red, blue", "Green"], correctAnswer: "Red, blue" },
+      { row: 3, question: "Which choices contain a pair?", options: ["A cat, a dog", "A bird", "A cow, a goat"], correctAnswer: "A,C", difficulty: " " },
+      { row: 4, question: "Which level is invalid?", options: ["Zero", "Five"], correctAnswer: "A", difficulty: "0" },
+    ],
+    descriptive: [{ row: 2, question: "Explain the rule", answer: "An example, then a summary." }],
+  };
+  type Report = { status: string; questionId?: string; errors?: Array<{ column: string }> };
+  const preview = await api<Report[]>("POST", `${path}/rows`, 200, input);
+  assert.deepEqual(preview.map(({ status }) => status), ["new", "new", "invalid", "new"]);
+  assert.equal(preview[2]?.errors?.[0]?.column, "Difficulty Level (1-5)");
+
+  const { insertedRows } = await api<{ insertedRows: number }>("POST", `${path}/commit`, 200, { ...input, final: true });
+  assert.equal(insertedRows, 3);
+  const { rows } = await api<{ rows: Report[] }>("GET", path);
+  const questions = await Promise.all(rows.filter(({ questionId }) => questionId)
+    .map(({ questionId }) => api<QuestionView>("GET", `/questions/${questionId}`)));
+  const [single, multi, descriptive] = questions;
+  assert.deepEqual(questions.map(({ difficulty }) => difficulty), [3, 3, 3]);
+  assert.deepEqual(questions.map(({ marks }) => marks), [1, 1, 5]);
+  assert.deepEqual(single?.subjects, []);
+  assert.deepEqual(single?.topics, []);
+  assert.deepEqual(single?.options, [{ text: "Red, blue", correct: true }, { text: "Green", correct: false }]);
+  assert.deepEqual(multi?.options, [
+    { text: "A cat, a dog", correct: true }, { text: "A bird", correct: false }, { text: "A cow, a goat", correct: true },
+  ]);
+  assert.equal(descriptive?.modelAnswer, "An example, then a summary.");
+});
+
 test("the sample bank and all named duplicate cases retain their import results", async (t) => {
   const { api } = await fixture(t);
   type Entry = { slNo: string; expected?: string };
@@ -140,6 +177,7 @@ test("the sample bank and all named duplicate cases retain their import results"
     api<{ batch: { id: string } }>("POST", "/imports", 200, {
       fileName, fileSha256: hash.repeat(64), totalRows: data.mcq.length + data.descriptive.length,
     });
+
   const { batch } = await start("sample.xlsx", "e", bank);
   const path = `/imports/${batch.id}`;
   const chunks = [{ mcq: bank.mcq }, { descriptive: bank.descriptive }];
@@ -161,4 +199,19 @@ test("the sample bank and all named duplicate cases retain their import results"
     (["mcq", "descriptive"] as const).flatMap((sheet) => duplicateFixture[sheet]
       .map(({ slNo, expected }) => ({ sheet, slNo, status: expected }))),
   );
+});
+
+test("local sample import loads Kannada MCQs and descriptive answers only once", async (t) => {
+  const { db, system } = await fixture(t);
+  const context = { ...system, actor: { ...system.actor, userId: "teacher", role: "setter" } };
+  const name = "sample_bank_kn.json";
+  const raw = readFileSync(new URL(`../../../tests/fixtures/${name}`, import.meta.url), "utf8");
+  await assert.rejects(importSampleBank({ ...context, env: { ...context.env, APP_ENV: "production" } }, name, raw), /local testing only/);
+  const first = await importSampleBank(context, name, raw);
+  assert.equal(first.insertedRows, 126);
+  assert.equal(first.invalidRows, 0);
+  assert.deepEqual(await db.query("SELECT COUNT(*) AS n FROM questions WHERE language = 'kn' AND type = 'descriptive' AND length(model_answer) > 0"), [{ n: 6 }]);
+  const repeated = await importSampleBank(context, name, raw);
+  assert.equal(repeated.insertedRows, 0);
+  assert.equal(repeated.duplicateRows, 126);
 });

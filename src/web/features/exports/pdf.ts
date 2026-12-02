@@ -13,9 +13,12 @@ import bengaliRegular from "@fontsource/noto-sans-bengali/files/noto-sans-bengal
 import bengaliBold from "@fontsource/noto-sans-bengali/files/noto-sans-bengali-bengali-700-normal.woff?url";
 import arabicRegular from "@fontsource/noto-sans-arabic/files/noto-sans-arabic-arabic-400-normal.woff?url";
 import arabicBold from "@fontsource/noto-sans-arabic/files/noto-sans-arabic-arabic-700-normal.woff?url";
+import { yuvaLetterhead } from "../../../shared/paper-branding";
 import type { RenderModel } from "../../lib/types";
 import { fmtMarks } from "../../lib/format";
 import { scriptRuns, type RegionalScript } from "../../lib/languages";
+import { paperDisplay } from "./paperDisplay";
+import { watermarkImage } from "./watermarkImage";
 
 const fontUrls: Record<RegionalScript, readonly [string, string]> = {
   Kannada: [kannadaRegular, kannadaBold],
@@ -46,39 +49,43 @@ export async function buildPdf(model: RenderModel): Promise<Blob> {
   const { template: t, paper: p } = model;
   const isKey = model.kind === "answer_key";
   const size = t.fontSize;
-  const logoBox = 48 * (t.logoScale ?? 100) / 100;
+  const scale = (t.logoScale ?? 100) / 100;
+  const logoBox = 48 * scale;
+  const branded = t.letterhead === "yuva-brigade";
+  const { metadata, instructions, candidateFields, keyLabel } = paperDisplay(model);
+  const contentWidth = (t.pageSize === "Letter" ? 612 : 595.28) - 100;
+  const widths = branded ? yuvaLetterhead.columns : [20, 60, 20];
   const images: Record<string, string> = {};
-  const logos = (position: string): Content[] => t.logos.flatMap((logo, i) => {
+  const logos = (position: string, column: number): Content[] => t.logos.flatMap((logo, i) => {
     if (logo.position !== position) return [];
     const key = `logo${i}`;
     images[key] = new URL(logo.url, window.location.origin).href;
-    return [{ image: key, fit: [logoBox, logoBox], alignment: "center", margin: [0, 0, 0, 4] }];
+    const width = branded ? contentWidth * widths[column] / 100 * Math.min(1, yuvaLetterhead.logoWidth * scale) : logoBox;
+    return [{ image: key, fit: [width, logoBox],
+      alignment: branded && position !== "centre" ? (position === "left" ? "left" : "right") : "center", margin: [0, 0, 0, 4] }];
   });
   const center: Content[] = [
-    ...logos("centre"),
-    text(t.institution, { fontSize: size + 4, bold: true, alignment: "center" }),
+    ...logos("centre", 1),
+    ...(t.institution ? [text(t.institution, { fontSize: size + 4, bold: true, alignment: "center" })] : []),
     ...[t.address, ...t.headerLines].filter(Boolean).map((line) => text(line, { alignment: "center" })),
   ];
-  const left = logos("left");
-  const right = logos("right");
+  const left = logos("left", 0);
+  const right = logos("right", 2);
   const content: Content[] = [
-    ...(left.length || right.length ? [{ columns: [
-      { width: "20%" as const, stack: left }, { width: "60%" as const, stack: center }, { width: "20%" as const, stack: right },
-    ] }] : center),
-    text(p.exam || p.title, { fontSize: size + 2, bold: true, alignment: "center", margin: [0, 8, 0, 2] }),
+    ...(left.length || right.length ? [{ columns: [left, center, right].map((stack, index) => ({ width: `${widths[index]}%`, stack })) }] : center),
+    ...(branded ? [{ canvas: [{ type: "line" as const, x1: 0, y1: 0, x2: contentWidth, y2: 0, lineWidth: 1.5 }] }] : []),
+    ...(p.exam || p.title ? [text(p.exam || p.title, { fontSize: size + 2, bold: true, alignment: "center", margin: [0, 6, 0, 2] })] : []),
   ];
-  if (p.exam && p.title !== p.exam) content.push(text(p.title, { alignment: "center" }));
+  if (p.exam && p.title && p.title !== p.exam) content.push(text(p.title, { alignment: "center" }));
   if (isKey) content.push(text("Answer Key - For Evaluator Use Only", { bold: true, color: "#AA0000", alignment: "center" }));
-  const meta = [p.class && `Class: ${p.class}`, p.subject && `Subject: ${p.subject}`, p.date && `Date: ${p.date}`].filter(Boolean).join("    ");
-  if (meta) content.push(text(meta, { alignment: "center" }));
-  content.push(text([p.durationMinutes ? `Time: ${p.durationMinutes} minutes` : "", `Maximum marks: ${fmtMarks(p.totalMarks)}`, `Set ${model.setCode}`]
-    .filter(Boolean).join("    "), { alignment: "center", bold: true, margin: [0, 0, 0, 8] }));
-  if (!isKey && t.candidateFields.length) content.push(text(t.candidateFields.map((field) => `${field}: ____________________`).join("   "), { margin: [0, 0, 0, 8] }));
-  if (!isKey && (t.instructions || p.instructions)) {
-    content.push(text("General instructions", { bold: true }), text([t.instructions, p.instructions].filter(Boolean).join("\n"), { margin: [0, 0, 0, 8] }));
+  metadata.forEach((row) => content.push(text(row.join("    "), { alignment: "center", margin: [0, 0, 0, 3] })));
+  if (candidateFields.length) content.push(text(candidateFields.map((field) => `${field}: ____________________`).join("   "), { margin: [0, 0, 0, 8] }));
+  if (instructions) {
+    content.push(text("General instructions", { bold: true }), text(instructions, { margin: [0, 0, 0, 8] }));
   }
   for (const section of model.sections) {
-    content.push(text(`${section.title}    (${fmtMarks(section.totalMarks)} marks)`, { bold: true, fontSize: size + 1, headlineLevel: 1 }));
+    const heading = [t.display?.sectionHeadings !== false ? section.title : "", t.display?.maximumMarks !== false ? `(${fmtMarks(section.totalMarks)} marks)` : ""].filter(Boolean).join("    ");
+    if (heading) content.push(text(heading, { bold: true, fontSize: size + 1, headlineLevel: 1 }));
     if (!isKey && section.instructions) content.push(text(section.instructions, { italics: true, margin: [0, 0, 0, 4] }));
     for (const item of section.items) {
       const marks = t.showMarks ? `  [${fmtMarks(item.marks)}]` : "";
@@ -94,7 +101,7 @@ export async function buildPdf(model: RenderModel): Promise<Blob> {
           margin: [0, 5, 0, 2],
         });
       } else {
-        content.push(text(`${item.number}. ${item.text}${multi}${marks}${deduction}`, { margin: [0, 5, 0, 2] }));
+        content.push(text(`${item.number}. ${item.text}${multi}${marks}${deduction}`, { margin: [0, 2, 0, 0] }));
       }
       if (!isKey && item.options?.length) {
         const options = item.options.map((o) => text(`(${o.label}) ${o.text}`));
@@ -107,7 +114,9 @@ export async function buildPdf(model: RenderModel): Promise<Blob> {
         }
       }
       if (!isKey && item.answerLines) {
-        for (let i = 0; i < item.answerLines; i++) content.push(text("_".repeat(90), { color: "#999999" }));
+        for (let i = 0; i < item.answerLines; i++) {
+          content.push({ canvas: [{ type: "line", x1: 20, x2: contentWidth, y1: 0, y2: 0, lineWidth: 0.5, lineColor: "#888888" }], margin: [0, 18, 0, 0] });
+        }
       }
       if (isKey && item.answer) {
         content.push(text(`Answer: ${item.answer.text}`, { bold: !!item.answer.labels?.length, margin: [34, 0, 0, 0] }));
@@ -116,19 +125,38 @@ export async function buildPdf(model: RenderModel): Promise<Blob> {
       }
     }
   }
-  const footer = [t.footer, isKey ? `${model.publicId} / Set ${model.setCode}` : ""].filter(Boolean).join("    ");
+  const footer = [t.footer, keyLabel].filter(Boolean).join("    ");
   const footerText = text(footer);
+  const artworkHeight = contentWidth * yuvaLetterhead.footerAspect;
+  if (t.footerArtwork) images.letterhead = new URL(t.footerArtwork, window.location.origin).href;
+  const watermarks = await Promise.all((t.watermarks ?? []).map(async (mark) => {
+    const key = `watermark-${mark.slot}`;
+    images[key] = await watermarkImage(mark);
+    return { ...mark, key };
+  }));
   const doc: TDocumentDefinitions = {
-    info: { title: p.title, creator: "Question Paper Platform" },
+    info: { title: p.title || p.exam || model.publicId, creator: "Question Paper Platform" },
     pageSize: t.pageSize === "Letter" ? "LETTER" : "A4",
-    pageMargins: [50, 50, 50, 50],
+    pageMargins: [50, 50, 50, t.footerArtwork ? 64 : 50],
     defaultStyle: { font: "Roboto", fontSize: size },
     content,
     images,
+    background: (_page, pageSize) => [
+      ...(t.footerArtwork ? [{
+        image: "letterhead", cover: { width: contentWidth, height: artworkHeight },
+        absolutePosition: { x: 50, y: pageSize.height - artworkHeight - 14 }, opacity: 0.65,
+      }] : []),
+      ...watermarks.map((mark) => {
+        const width = pageSize.width * mark.size / 100;
+        return { image: mark.key, width,
+          absolutePosition: { x: pageSize.width * mark.x / 100 - width / 2, y: pageSize.height * mark.y / 100 - width / 2 } };
+      }),
+    ],
     pageBreakBefore: (node, context) => node.headlineLevel === 1 && context.getFollowingNodesOnPage().length === 0,
     footer: (page, pages) => ({
       text: [...(Array.isArray(footerText.text) ? footerText.text : [footerText.text]), t.pageNumbers ? `${footer ? "    " : ""}Page ${page} of ${pages}` : ""],
-      alignment: "center", fontSize: 9, margin: [50, 12, 50, 0],
+      alignment: "center", fontSize: 9, color: "#111111",
+      margin: [50, t.footerArtwork ? 20 : 12, 50, 0],
     }),
   };
   pdfMake.addVirtualFileSystem(roboto);

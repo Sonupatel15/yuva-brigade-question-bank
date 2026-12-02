@@ -5,11 +5,6 @@ LISTEN_ADDR=127.0.0.1:8787
 DATABASE_URL=file:.data/local.db
 FILES_DIR=.data/files
 
-# Preserve the development default. Enable hashing before storing real accounts.
-PASSWORD_HASHING_ENABLED=false
-PASSWORD_SCHEME=argon2id
-PBKDF2_ITERATIONS=100000
-
 # Public demo credentials for local development only. Never use them in Cloudflare.
 # Sign in with the email address. The administrator must change the password on first login.
 ADMIN_EMAIL=admin@example.test

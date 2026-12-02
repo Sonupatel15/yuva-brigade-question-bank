@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "version": "1.2.0",
-  "packageManager": "pnpm@10.0.0",
-  "engines": { "node": ">=22.18" },
+  "packageManager": "pnpm@12.23.0",
+  "engines": { "node": "^26.13.0" },
   "scripts": {
     "dev": "node src/server/node.ts --dev",
     "build": "tsc --noEmit -p tsconfig.server.json && next build --webpack",
@@ -15,9 +15,9 @@
     "db:migrate": "node src/server/cli.ts migrate",
     "cli": "node src/server/cli.ts",
     "cloudflare:build": "opennextjs-cloudflare build",
-    "cloudflare:dev": "wrangler dev --config wrangler.json --port 8788 --var APP_ENV:local --var MAIL_MODE:log --var PUBLIC_ORIGIN:http://localhost:8788",
+    "cloudflare:dev": "wrangler dev --config wrangler.json --env dev --local --port 8788 --var APP_ENV:local --var COOKIE_SECURE:false --var MAIL_MODE:log --var PUBLIC_ORIGIN:http://localhost:8788",
     "cloudflare:deploy": "pnpm cloudflare:build && node src/server/deploy.ts",
-    "cloudflare:preview": "wrangler d1 migrations apply PREVIEW_DB --remote --config wrangler.preview-migrations.jsonc && wrangler preview --env production"
+    "cloudflare:preview": "node src/server/deploy.ts --env dev"
   },
   "dependencies": {
     "@fontsource/noto-sans-arabic": "^5.3.0",
@@ -28,7 +28,6 @@
     "@fontsource/noto-sans-tamil": "^5.3.0",
     "@fontsource/noto-sans-telugu": "^5.3.0",
     "@hono/node-server": "^2.1.11",
-    "@noble/hashes": "^2.4.0",
     "docx": "^9.16.2",
     "hono": "^4.13.23",
     "jszip": "^3.10.2",
@@ -40,15 +39,15 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261128.1",
+    "@cloudflare/workers-types": "^5.20261129.1",
     "@opennextjs/cloudflare": "1.20.19",
-    "@types/node": "^22.18.0",
+    "@types/node": "^26.6.11",
     "@types/nodemailer": "^8.0.2",
     "@types/pdfmake": "^0.3.5",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "typescript": "7.0.2",
     "vitest": "^5.1.2",
-    "wrangler": "^4.169.0"
+    "wrangler": "^4.169.1"
   }
 }

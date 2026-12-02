@@ -160,8 +160,8 @@ export function QuestionForm({ value: d, onChange, errors = {}, allowTypeChange,
         <SelectField label="Difficulty" value={String(d.difficulty)} onChange={(v) => set({ difficulty: Number(v) })} error={errors.difficulty}
           options={[1, 2, 3, 4, 5].map((n) => ({ value: String(n), label: `${n} - ${difficultyLabel[n]}` }))} />
         <TextField label="Marks" type="number" step="0.25" min={0.25} value={d.marks} onChange={(v) => set({ marks: v })} error={errors.marks} />
-        {!compact && d.type === "mcq" ? <TextField label="Deduction per wrong answer" type="number" step="0.01" min={0} max={100}
-          value={d.negativeMark} onChange={(v) => set({ negativeMark: v })} error={errors.negativeMark} /> : null}
+        {!compact && d.type === "mcq" ? <TextField label="Deduction per wrong answer (marks)" type="number" step="0.01" min={0} max={100}
+          value={d.negativeMark} onChange={(v) => set({ negativeMark: v })} error={errors.negativeMark} hint="Applies when a paper uses question bank deductions. 0 means no deduction." /> : null}
         {!compact ? <SelectField label="Status" value={d.status} onChange={(v) => set({ status: v })}
           options={[{ value: "active", label: "Active (used for papers)" }, { value: "draft", label: "Draft (excluded)" }]} /> : null}
       </div>

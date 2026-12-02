@@ -312,7 +312,8 @@ export async function validateRow(sheet: Sheet, input: MCQRow | DescRow): Promis
     else if (length(modelAnswer) > 10000) add("Answers", "longer than 10000 characters");
   }
 
-  const difficulty = parseFloatCell(clean(input.difficulty));
+  const difficultyText = clean(input.difficulty);
+  const difficulty = difficultyText ? parseFloatCell(difficultyText) : 3;
   if (difficulty === undefined || !Number.isInteger(difficulty) || difficulty < 1 || difficulty > 5) {
     add("Difficulty Level (1-5)", "must be a whole number from 1 to 5");
   }

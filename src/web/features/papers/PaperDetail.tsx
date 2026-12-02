@@ -1,4 +1,5 @@
 import { useEffect, useState, type DragEvent } from "react";
+import { answerLinesError, maxAnswerLines, maxPaperFooterLength, startingAnswerLines, validAnswerLines } from "../../../shared/paper-layout";
 import { Icon } from "../../components/icons";
 import { Badge, Button, Check, Dialog, Difficulty, ErrorState, FormError, Loading, PageHead, Pagination, Segmented, StatusBadge, Tabs, TextField, useUi } from "../../components/ui";
 import { ApiError, del, errorMessage, get, patch, post, put } from "../../lib/api";
@@ -12,6 +13,7 @@ import { PaperPreview } from "../exports/PaperPreview";
 import { QuestionForm, type QuestionDraft } from "../questions/QuestionForm";
 import { QuestionPicker } from "../questions/QuestionPicker";
 import { ShareButton } from "../admin/Sharing";
+import { AnswerLineFields } from "./AnswerLineFields";
 
 type View = "paper" | "key" | "both" | "edit";
 
@@ -282,6 +284,7 @@ function EditItemDialog({ paper, item, onClose, onSaved }: { paper: Paper; item:
     status: "active", scoringMode: "all_or_nothing", source: "",
   });
   const [lines, setLines] = useState(String(item.answerLines));
+  const legacyLines = paper.answerLines === undefined && item.section === "descriptive";
   const [alsoBank, setAlsoBank] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -297,7 +300,8 @@ function EditItemDialog({ paper, item, onClose, onSaved }: { paper: Paper; item:
       } else {
         onSaved(await patch<Paper>(`/papers/${paper.id}/items/${item.id}`, {
           stem: d.stem, options: d.type === "mcq" ? d.options.filter((o) => o.text.trim()) : undefined, modelAnswer: d.modelAnswer,
-          explanation: d.explanation, notes: d.notes, marks: Number(d.marks), language: d.language, answerLines: Number(lines) || 0, alsoUpdateBank: alsoBank,
+          explanation: d.explanation, notes: d.notes, marks: Number(d.marks), language: d.language,
+          ...(legacyLines ? { answerLines: Number(lines) } : {}), alsoUpdateBank: alsoBank,
         }));
       }
     } catch (e) {
@@ -319,7 +323,7 @@ function EditItemDialog({ paper, item, onClose, onSaved }: { paper: Paper; item:
       {mode === "edit" ? (
         <>
           <QuestionForm value={d} onChange={setD} errors={fe} compact />
-          {d.type === "descriptive" ? <TextField label="Blank answer lines in the paper" type="number" min={0} max={30} value={lines} onChange={setLines} /> : null}
+          {legacyLines ? <TextField label="Blank answer lines in the paper" type="number" min={0} max={maxAnswerLines} value={lines} onChange={setLines} error={fe.answerLines} /> : null}
           <Check label="Also update the question bank" checked={alsoBank} onChange={setAlsoBank} />
         </>
       ) : (
@@ -364,22 +368,28 @@ function DetailsDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () 
   const [tpl, setTpl] = useState(paper.templateId);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [error, setError] = useState<unknown>(null);
+  const [lines, setLines] = useState(String(paper.answerLines || startingAnswerLines));
+  const [includeLines, setIncludeLines] = useState((paper.answerLines ?? 0) > 0);
+  const [useUniformLines, setUseUniformLines] = useState(paper.answerLines !== undefined);
+  const lineError = useUniformLines && includeLines && !validAnswerLines(lines) ? answerLinesError : undefined;
   useEffect(() => {
     get<Template[]>("/templates").then(setTemplates).catch(() => undefined);
   }, []);
   return (
     <Dialog title="Paper details" onClose={onClose} footer={<>
       <Button onClick={onClose}>Cancel</Button>
-      <Button variant="primary" onClick={async () => {
+      <Button variant="primary" disabled={!!lineError} onClick={async () => {
         try {
-          onSaved(await patch<Paper>(`/papers/${paper.id}`, { details: d, templateId: tpl }));
+          onSaved(await patch<Paper>(`/papers/${paper.id}`, {
+            details: d, templateId: tpl, answerLines: useUniformLines ? (includeLines ? Number(lines) : 0) : undefined,
+          }));
         } catch (e) {
           setError(e);
         }
       }}>Save</Button>
     </>}>
       <FormError error={error} />
-      <TextField label="Title" value={d.title} onChange={(v) => setD({ ...d, title: v })} />
+      <TextField label="Title (optional)" value={d.title} onChange={(v) => setD({ ...d, title: v })} />
       <div className="grid cols-2">
         <TextField label="Exam name" value={d.examName} onChange={(v) => setD({ ...d, examName: v })} />
         <TextField label="Class" value={d.className} onChange={(v) => setD({ ...d, className: v })} />
@@ -394,6 +404,14 @@ function DetailsDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () 
         </div>
       </div>
       <TextField label="Additional instructions" multiline value={d.instructions} onChange={(v) => setD({ ...d, instructions: v })} />
+      <TextField label="Footer text (optional)" maxLength={maxPaperFooterLength} value={d.footerText ?? ""}
+        onChange={(v) => setD({ ...d, footerText: v })} hint="Leave blank to use the template’s footer text. Text appears over the footer image when one is present." />
+      {paper.answerLines === undefined ? (
+        <Check label="Use one answer-line setting for this paper" checked={useUniformLines} onChange={setUseUniformLines} />
+      ) : null}
+      {useUniformLines ? (
+        <AnswerLineFields enabled={includeLines} count={lines} error={lineError} onToggle={setIncludeLines} onCount={setLines} />
+      ) : null}
     </Dialog>
   );
 }

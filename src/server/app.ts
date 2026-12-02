@@ -7,6 +7,7 @@ import { daily, maintenanceReadOnly, registerAdmin } from "./admin.ts";
 import { authenticate, generateKey, registerIdentity, signGuest, validateKeys } from "./identity/index.ts";
 import { registerBank } from "./question-bank/index.ts";
 import { registerPapers } from "./papers/index.ts";
+import { ensureBuiltInTemplates } from "./papers/templates.ts";
 import { applyDue, gradePending, registerSessions } from "./sessions/index.ts";
 import { registerSharing } from "./sharing.ts";
 import { createMail } from "./mail.ts";
@@ -259,6 +260,7 @@ export function createRuntime(options: RuntimeOptions) {
         throw new Error(`Schema version ${version} is older than ${env.MIN_SCHEMA_VERSION}; apply migrations first`);
       }
       await mail.syncSenders();
+      await ensureBuiltInTemplates(systemContext());
     },
     fetch(request: Request, requestOptions: RequestOptions) { return app.fetch(request, requestOptions); },
     async scheduled(cron: string) {

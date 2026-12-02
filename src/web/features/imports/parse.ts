@@ -48,7 +48,7 @@ const optionNumber = (label: string): number => /^[a-z]$/.test(label) ? label.ch
 const aliases: Record<string, string> = {
   "sl no": "slNo", "sl. no": "slNo", "sl. no.": "slNo", "s no": "slNo", "serial no": "slNo",
   questions: "question", question: "question", language: "language",
-  "correct answer": "correctAnswer", answer: "answer", answers: "answer",
+  "correct answer": "correctAnswer", "correct option": "correctAnswer", answer: "answer", answers: "answer",
   "difficulty level (1-5)": "difficulty", "difficulty level": "difficulty", difficulty: "difficulty",
   marks: "marks", "notes/comment": "notes", notes: "notes", comment: "notes", "notes / comment": "notes",
   subject: "subject", subjects: "subject", topic: "topic", topics: "topic", tags: "tags", explanation: "explanation", source: "source",
@@ -97,7 +97,12 @@ export async function parseImportFile(file: File): Promise<ParsedFile> {
   const buf = await file.arrayBuffer();
   if (/\.csv$/i.test(file.name)) {
     const rows = parseCsv(new TextDecoder().decode(buf));
-    const hm = headerMap(rows[0] ?? []);
+    const header = rows[0] ?? [];
+    const overflow = rows.findIndex((row, i) => i > 0 && row.length > header.length);
+    if (overflow >= 0) {
+      throw new Error(`CSV row ${overflow + 1} has more columns than the header. Put cells containing commas in double quotes, or upload the .xlsx workbook.`);
+    }
+    const hm = headerMap(header);
     const kind = hm.has("correctAnswer") ? "mcq" : "descriptive";
     warnings.push(`CSV file read as ${kind === "mcq" ? "MCQ" : "descriptive"} questions.`);
     return { ...rowsToObjects(rows, kind), warnings };
@@ -108,11 +113,18 @@ export async function parseImportFile(file: File): Promise<ParsedFile> {
     const key = Object.keys(sheets).find((k) => norm(k) === norm(name));
     return key ? sheets[key] : undefined;
   };
-  const mcqSheet = find("MCQ Questions");
+  let mcqSheet = find("MCQ Questions");
   const descSheet = find("Descriptive Questions");
-  if (!mcqSheet && !descSheet) throw new Error('The workbook needs a sheet named "MCQ Questions" or "Descriptive Questions". Download the template to see the format.');
-  if (!mcqSheet) warnings.push('No "MCQ Questions" sheet found.');
-  if (!descSheet) warnings.push('No "Descriptive Questions" sheet found.');
+  if (!mcqSheet && !descSheet) {
+    const candidates = Object.values(sheets).filter(([header]) => {
+      const hm = headerMap(header ?? []);
+      return ["question", "option1", "option2", "correctAnswer"].every((key) => hm.has(key));
+    });
+    if (candidates.length !== 1) {
+      throw new Error('Use a sheet named "MCQ Questions" or "Descriptive Questions", or include exactly one sheet with Question, Option 1, Option 2 and Correct Answer headers.');
+    }
+    mcqSheet = candidates[0];
+  }
   const a = mcqSheet ? rowsToObjects(mcqSheet, "mcq") : { mcq: [], descriptive: [] };
   const b = descSheet ? rowsToObjects(descSheet, "descriptive") : { mcq: [], descriptive: [] };
   const parsed = { mcq: a.mcq, descriptive: b.descriptive, warnings };

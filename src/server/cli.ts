@@ -7,18 +7,20 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { health } from "./admin.ts";
 import { createRuntime, dailyCron, sweepCron } from "./app.ts";
-import type { Env } from "./core.ts";
-import { bootstrapAdmin, generateKey, migratePasswords, seedUsers } from "./identity/index.ts";
+import { auditStatement, str, type Context, type Env } from "./core.ts";
+import { bootstrapAdmin, generateKey, seedUsers } from "./identity/index.ts";
 import { passwordPolicy } from "./identity/crypto.ts";
 import { diskFiles, localEnv, localEnvFile, nodeSmtp, parseLocalEnv } from "./node-ports.ts";
 import { openSQLite } from "./sqlite.ts";
+import { importSampleBank } from "./question-bank/imports.ts";
 
 const configDir = fileURLToPath(new URL("../../config/", import.meta.url));
 const seedFile = resolve(configDir, "seed.local.json");
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
-  options: { out: { type: "string" }, write: { type: "string" }, file: { type: "string" }, to: { type: "string" } },
+  options: { out: { type: "string" }, write: { type: "string" }, file: { type: "string" }, to: { type: "string" },
+    "sample-data": { type: "boolean" } },
 });
 const command = positionals.join(" ");
 
@@ -93,12 +95,26 @@ async function rotateKey() {
 }
 
 const commands = [
-  "setup", "migrate", "keys generate", "bootstrap-admin", "seed", "passwords migrate",
+  "setup", "migrate", "keys generate", "bootstrap-admin", "seed",
   "mail test", "doctor", "jobs sweep", "jobs daily", "backup",
 ];
 
+async function seedSampleQuestions(system: Context) {
+  const admin = await system.db.one("SELECT id, email, full_name FROM users WHERE role = 'admin' AND deleted_at IS NULL ORDER BY created_at, id LIMIT 1");
+  if (!admin) throw new Error("Local setup must create an administrator before importing sample questions");
+  const actor = { ...system.actor, userId: str(admin, "id"), email: str(admin, "email"), name: str(admin, "full_name"), role: "admin" };
+  const context: Context = { ...system, actor,
+    audit: (action, type, id, before, after) => auditStatement(actor, system.now(), action, type, id, before, after) };
+  for (const name of ["sample_bank.json", "sample_bank_kn.json"]) {
+    const raw = await readFile(new URL(`../../tests/fixtures/${name}`, import.meta.url), "utf8");
+    const batch = await importSampleBank(context, name, raw);
+    console.log(`${name}: ${batch.insertedRows} imported, ${batch.duplicateRows} skipped (matching questions)`);
+  }
+}
+
 async function run() {
   if (!commands.includes(command)) throw new Error(`Use one of: ${commands.join(", ")}`);
+  if (values["sample-data"] && command !== "setup") throw new Error("Use --sample-data with setup only");
   if (command === "keys generate") return rotateKey();
   const env = command === "setup" ? await setupFiles() : localEnv();
   const sqlite = openSQLite(env.DATABASE_URL);
@@ -127,6 +143,7 @@ async function run() {
       case "setup":
         console.log(await bootstrapAdmin(runtime.system));
         console.log((await seedUsers(runtime.system, JSON.parse(await readFile(seedFile, "utf8")))).join("\n"));
+        if (values["sample-data"]) await seedSampleQuestions(runtime.system);
         console.log(`Development credentials are in ${localEnvFile()} and config/seed.local.json; they were not printed.`);
         break;
       case "bootstrap-admin":
@@ -135,9 +152,6 @@ async function run() {
       case "seed":
         if (runtime.env.APP_ENV !== "local" && runtime.env.APP_ENV !== "test") throw new Error("Seed is for local development and tests only");
         console.log((await seedUsers(runtime.system, JSON.parse(await readFile(values.file || seedFile, "utf8")))).join("\n"));
-        break;
-      case "passwords migrate":
-        console.log(`${await migratePasswords(runtime.system)} passwords updated`);
         break;
       case "mail test":
         await runtime.mail.sendTest(z.email().parse(values.to));
