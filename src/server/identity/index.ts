@@ -85,11 +85,11 @@ function userView(row: Row, withPermissions = false) {
 }
 
 function auditAs(c: Context, userId: string, role: string, action: string, entityType: string, entityId: string,
-  after?: unknown, request = true): Statement {
+  after?: unknown, { request = true, onlyAfterChange = false } = {}): Statement {
   const actor = {
     ...c.actor, userId, role, guestAttemptId: "", ip: request ? c.actor.ip : "", requestId: request ? c.actor.requestId : "",
   };
-  return auditStatement(actor, c.now(), action, entityType, entityId, undefined, after);
+  return auditStatement(actor, c.now(), action, entityType, entityId, undefined, after, onlyAfterChange);
 }
 
 function kickMail(c: Context): void {
@@ -639,7 +639,7 @@ export async function bootstrapAdmin(c: Context): Promise<string> {
       SELECT ?, ?, 'Administrator', ?, 'admin', 'pending', 1, ?, ?, ?
       WHERE NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin' AND deleted_at IS NULL)`,
     userId, email, password, now, now, now),
-    auditAs(c, userId, "admin", "users.bootstrap_admin", "user", userId, { email }, false),
+    auditAs(c, userId, "admin", "users.bootstrap_admin", "user", userId, { email }, { request: false }),
   );
   if (!inserted) {
     const admin = await existingAdmin(c);
@@ -680,7 +680,7 @@ export async function bootstrapAdmins(c: Context, raw: string): Promise<string[]
         SELECT ?, ?, ?, ?, 'admin', ?, ?, ?, ?, ?
         WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = ? AND deleted_at IS NULL)`,
       userId, email, admin.fullName, admin.password, mustChange ? "pending" : "active", mustChange, now, now, now, email),
-      auditAs(c, userId, "admin", "users.bootstrap_admin", "user", userId, { email }, false),
+      auditAs(c, userId, "admin", "users.bootstrap_admin", "user", userId, { email }, { request: false }),
     );
     messages.push(`${email}: ${inserted ? "created" : "exists"}`);
   }
@@ -689,12 +689,13 @@ export async function bootstrapAdmins(c: Context, raw: string): Promise<string[]
   return messages;
 }
 
-const bootstrapUsersSchema = z.array(z.strictObject({
+const bootstrapUserSchema = z.strictObject({
   role: z.enum(["admin", "teacher", "student"]),
   email: z.email(),
   password: z.string(),
   fullName: z.string().trim().min(1).max(120),
-})).min(1);
+});
+const bootstrapUsersList = z.array(z.unknown());
 
 export async function bootstrapConfiguredUsers(c: Context): Promise<void> {
   const raw = c.env.BOOTSTRAP_USERS;
@@ -713,41 +714,57 @@ export async function bootstrapConfiguredUsers(c: Context): Promise<void> {
     data = JSON.parse(raw);
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
-    throw new Error("BOOTSTRAP_USERS must be a JSON array");
+    console.warn("BOOTSTRAP_USERS ignored: expected a JSON array");
+    return;
   }
-  const parsed = bootstrapUsersSchema.safeParse(data);
-  if (!parsed.success) {
-    throw new Error("BOOTSTRAP_USERS must contain {role, email, password, fullName} entries with role admin, teacher, or student");
+  const list = bootstrapUsersList.safeParse(data);
+  if (!list.success) {
+    console.warn("BOOTSTRAP_USERS ignored: expected a JSON array");
+    return;
   }
-  const emails = new Set<string>(), passwords = new Set<string>();
-  const accounts = parsed.data.map(({ email, password, ...user }, index) => {
-    const address = normEmail(email);
-    const label = `BOOTSTRAP_USERS entry ${index + 1}`;
-    if (emails.has(address)) throw new Error(`${label}: email must be unique`);
-    const issue = passwordPolicy(password);
-    if (issue) throw new Error(`${label}: ${issue}`);
-    if (passwords.has(password)) throw new Error(`${label}: use a unique temporary password`);
-    emails.add(address);
-    passwords.add(password);
-    return { ...user, email: address, password };
-  });
 
-  let created = 0;
-  for (const { role, email, fullName, password } of accounts) {
+  const emails = new Set<string>();
+  const statements: Statement[] = [];
+  const userIds: string[] = [];
+  for (const [index, entry] of list.data.entries()) {
+    const label = `BOOTSTRAP_USERS entry ${index + 1} skipped`;
+    const parsed = bootstrapUserSchema.safeParse(entry);
+    if (!parsed.success) {
+      console.warn(`${label}: expected role (admin, teacher, or student), email, fullName, and password`);
+      continue;
+    }
+    const { role, fullName, password } = parsed.data;
+    const email = normEmail(parsed.data.email);
+    if (!password.trim()) {
+      console.warn(`${label}: temporary password cannot be blank`);
+      continue;
+    }
+    if (emails.has(email)) {
+      console.warn(`${label}: duplicate email`);
+      continue;
+    }
+    emails.add(email);
     const userId = id(), now = timeString(c), accountRole = role === "teacher" ? "setter" : role;
-    const inserted = await c.db.guarded(
+    userIds.push(userId);
+    statements.push(
       stmt(`INSERT INTO users(id, email, full_name, password, role, status, must_change_password,
         email_verified_at, created_at, updated_at)
         SELECT ?, ?, ?, ?, ?, 'pending', 1, ?, ?, ?
         WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = ?)`,
       userId, email, fullName, password, accountRole, now, now, now, email),
-      auditAs(c, userId, accountRole, "users.bootstrap_user", "user", userId, { email }, false),
+      auditAs(c, userId, accountRole, "users.bootstrap_user", "user", userId, { email },
+        { request: false, onlyAfterChange: true }),
     );
-    if (inserted) created++;
   }
+  // One D1 request for the entire list; each audit statement checks the preceding insert.
+  if (statements.length) await c.db.batch(...statements);
   const admin = await existingAdmin(c);
   if (admin) await ensureBuiltInTemplates(c, str(admin, "id"));
-  if (created) console.log(`Bootstrapped ${created} configured account(s)`);
+  if (userIds.length) {
+    const result = await c.db.one("SELECT count(*) AS n FROM users WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(userIds));
+    const created = num(result, "n");
+    if (created) console.log(`Bootstrapped ${created} configured account(s)`);
+  }
 }
 
 export async function seedUsers(c: Context, data: unknown): Promise<string[]> {

@@ -80,7 +80,7 @@
 </tr>
 <tr>
 <td><code>BOOTSTRAP_USERS</code></td>
-<td>Optional, for initial account creation. A JSON array with <code>role</code> (<code>admin</code>, <code>teacher</code>, or <code>student</code>), <code>email</code>, <code>fullName</code>, and a unique temporary <code>password</code> per account.</td>
+<td>Optional, for initial account creation. A JSON array with <code>role</code> (<code>admin</code>, <code>teacher</code>, or <code>student</code>), <code>email</code>, <code>fullName</code>, and a non-blank temporary <code>password</code> per account.</td>
 </tr>
 <tr>
 <td><code>TURNSTILE_SECRET</code></td>
@@ -89,8 +89,9 @@
 </tbody>
 </table>
 <p>Use newly issued Gmail app passwords, not account passwords. Revoke any app password that has been shared. Verify delivery to a controlled inbox after deployment; checking the secret name does not test SMTP authentication.</p>
-<p>On the first API request after deployment, <code>BOOTSTRAP_USERS</code> creates missing accounts without changing or restoring existing ones. Everyone created by this secret must change their temporary password at first sign-in. It takes precedence over the legacy <code>BOOTSTRAP_ADMINS</code> and <code>BOOTSTRAP_ADMIN</code> settings. After checking that the accounts exist, remove any legacy bootstrap secrets you no longer use, then delete <code>BOOTSTRAP_USERS</code> to avoid retaining temporary passwords. Do not copy local demo accounts into Cloudflare.</p>
-<p>Passwords are stored as plaintext. Anyone with access to D1, its exports, or recovery copies can read them. Restrict access to those resources. Keep <code>SELF_REGISTRATION_ENABLED</code> off where public signup is not intended.</p>
+<p>On the first API request after deployment, <code>BOOTSTRAP_USERS</code> creates missing accounts without changing or restoring existing ones. Blank passwords, malformed entries, and duplicate emails are skipped with a Worker log warning; a malformed list is ignored. Common and repeated temporary passwords are accepted, but distinct, hard-to-guess ones are recommended. Everyone created by this secret must choose a new password that meets the normal policy at first sign-in. This secret takes precedence over the legacy <code>BOOTSTRAP_ADMINS</code> and <code>BOOTSTRAP_ADMIN</code> settings. After checking that the accounts exist, remove any legacy bootstrap secrets you no longer use, then delete <code>BOOTSTRAP_USERS</code> to avoid retaining temporary passwords. Do not copy local demo accounts into Cloudflare.</p>
+<p>There is no application limit on the number of entries, and <code>[]</code> is valid. Add entries to the existing list or replace it with just the new accounts; omitting an email does not delete the account. If the list exceeds <a href="https://developers.cloudflare.com/workers/platform/limits/#environment-variables">Cloudflare's 5 KB per-secret limit</a>, save a smaller group, open <code>/api/v1/health</code> to trigger bootstrap, verify the accounts, then repeat with the next group.</p>
+<p>Passwords are stored as plaintext. Anyone with access to D1, its exports, or recovery copies can read them. Restrict access to those resources. Production defaults to allowing student self-registration. An administrator can override that default under <strong>Settings → Allow student self-registration</strong>; a saved database setting takes precedence over <code>SELF_REGISTRATION_ENABLED</code>.</p>
 <h2 id="deploy">Deploy</h2>
 <p>Use <strong>one</strong> production deploy path. Back up D1 and R2 before a production change. The deploy script applies remote migrations before publishing; a code rollback will not undo migrations.</p>
 <h3 id="deploy-manually-with-wrangler">Deploy manually with Wrangler</h3>
@@ -140,7 +141,7 @@ pnpm cloudflare:deploy --env production
 </tbody>
 </table>
 <p>Use <a href="../../.prod.vars.example"><code>.prod.vars.example</code></a> as the checklist for Builds, Production, and Previews Base. Push the prepared configuration to <code>main</code> and review the build and deploy logs. If Workers Builds rejects the Worker name, confirm that it is connected to <code>qp-platform</code> and that the deploy command selects <code>production</code> rather than the top-level local profile. Use the manual Wrangler path if the integration still blocks the release.</p>
-<p>Keep GitHub Actions' <code>PRODUCTION_DEPLOY_ENABLED</code> unset when using Workers Builds for production. The <a href="../../.github/workflows/ci.yml">CI workflow</a> validates the <code>dev</code> bundle without credentials on pull requests and pushes. Its separate production job uses the <code>production</code> GitHub environment and only runs on a push to <code>main</code> when explicitly enabled.</p>
+<p>Keep GitHub Actions' <code>PRODUCTION_DEPLOY_ENABLED</code> unset when using Workers Builds for production. The <a href="../../.github/workflows/ci.yml">CI workflow</a> validates the <code>dev</code> bundle without credentials on pull requests and pushes. Dependency audit findings are advisory and remain visible in the logs; install, test, and build failures still block CI. The separate production job uses the <code>production</code> GitHub environment and only runs on a push to <code>main</code> when explicitly enabled.</p>
 <h2 id="enable-dev-previews-for-pull-requests">Enable dev previews for pull requests</h2>
 <ol>
 <li>In <code>qp-platform</code> settings, use <strong>Variables and Secrets → Previews Base</strong> to set the existing dev <code>JWT_PRIVATE_KEY_CURRENT</code> (or generate a separate key if missing). Do not copy the production signing key, SMTP credentials, or data. If dev needs a sign-in account, use the existing dev accounts or add a temporary dev-only <code>BOOTSTRAP_ADMINS</code> secret. Base secret changes affect new previews; review existing previews separately.</li>
@@ -152,6 +153,7 @@ pnpm cloudflare:deploy --env production
 <h2 id="verify-the-release-and-know-how-to-recover">Verify the release and know how to recover</h2>
 <ul>
 <li>Open <code>/</code> and <code>/api/v1/health</code> on the configured production origin. Health should report <code>status: &quot;ok&quot;</code>, <code>environment: &quot;production&quot;</code>, <code>database: &quot;ok&quot;</code>, and <code>schemaVersion</code> at or above <code>minSchemaVersion</code>.</li>
+<li>If public student signup is intended, confirm <code>/api/v1/config</code> returns <code>selfRegistrationEnabled: true</code> and the login page shows <strong>Create a student account</strong>.</li>
 <li>Confirm administrator sign-in, change temporary credentials, and remove bootstrap secrets. Verify a real email flow using a controlled test inbox. With test records, import a workbook using the <a href="../../public/templates/question_bank_template.xlsx">question-bank template</a>, create a paper, and exercise a test session. Verify R2-backed logo upload if your installation uses it.</li>
 <li>If health fails, check the selected account, D1 binding and schema, Worker secrets, and deploy/runtime logs before retrying. A Worker version rollback restores code, not D1 or R2. Roll back only to a version compatible with the current bindings and schema; restore data separately using the recovery point or backup if needed.</li>
 </ul>

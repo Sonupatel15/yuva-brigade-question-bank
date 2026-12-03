@@ -112,9 +112,11 @@ export function clampLimit(value: number): number {
 
 export const hourBucket = (date: Date) => date.toISOString().slice(0, 13).replace(/\D/g, "");
 
-export function auditStatement(actor: Actor, date: Date, action: string, entityType: string, entityId: string, before: unknown, after: unknown) {
+export function auditStatement(actor: Actor, date: Date, action: string, entityType: string, entityId: string, before: unknown, after: unknown,
+  onlyAfterChange = false) {
+  const values = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?";
   return stmt(`INSERT INTO audit_logs(id, occurred_at, actor_id, actor_role, action, entity_type, entity_id, before_json, after_json, ip_address, request_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id(), date.toISOString(),
+    ${onlyAfterChange ? `SELECT ${values} WHERE changes() = 1` : `VALUES (${values})`}`, id(), date.toISOString(),
     (actor.userId || (actor.guestAttemptId && `guest:${actor.guestAttemptId}`)) || null, actor.role || null, action,
     entityType || null, entityId || null, before == null ? null : JSON.stringify(before),
     after == null ? null : JSON.stringify(after), actor.ip || null, actor.requestId || null);

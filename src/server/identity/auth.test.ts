@@ -178,11 +178,11 @@ test("BOOTSTRAP_ADMINS creates admins once, honours mustChangePassword and never
   await assert.rejects(bootstrapAdmins(runtime.system, "[{\"email\":\"x\"}]"), /BOOTSTRAP_ADMINS must be a JSON list/);
 });
 
-test("configured bootstrap creates all three roles without using defaults or overwriting accounts", async (t) => {
+test("configured bootstrap accepts common and repeated temporary passwords and never overwrites accounts", async (t) => {
   const rows = [
-    { role: "admin", email: "release-owner@example.test", fullName: "Release owner", password: "Boot#Owner6" },
-    { role: "teacher", email: "release-teacher@example.test", fullName: "Release teacher", password: "Boot#Teach7" },
-    { role: "student", email: "release-student@example.test", fullName: "Release student", password: "Boot#Study8" },
+    { role: "admin", email: "release-owner@example.test", fullName: "Release owner", password: "ADMIN@123" },
+    { role: "teacher", email: "release-teacher@example.test", fullName: "Release teacher", password: "ADMIN@123" },
+    { role: "student", email: "release-student@example.test", fullName: "Release student", password: "2468" },
   ];
   const { runtime, db, client } = await fixture(t, {
     BOOTSTRAP_USERS: JSON.stringify(rows), BOOTSTRAP_ADMIN: "true",
@@ -205,12 +205,67 @@ test("configured bootstrap creates all three roles without using defaults or ove
   }
 });
 
-test("invalid bootstrap passwords are rejected before creating any users", async (t) => {
-  const { runtime, db } = await fixture(t, { BOOTSTRAP_USERS: JSON.stringify([
-    { role: "admin", email: "first@example.test", fullName: "First", password: "Unique#Pass" },
-    { role: "teacher", email: "second@example.test", fullName: "Second", password: "Unique#Pass" },
+test("bootstrap handles an empty list and adds all missing accounts from a large updated list", async (t) => {
+  const { runtime, db } = await fixture(t);
+  const rows = Array.from({ length: 55 }, (_, i) => ({
+    role: "student", email: `s${i}@t.test`, fullName: "Student", password: "2468",
+  }));
+  const provision = (entries: typeof rows) => bootstrapConfiguredUsers({
+    ...runtime.system, env: { ...runtime.env, BOOTSTRAP_USERS: JSON.stringify(entries) },
+  });
+  await provision([]);
+  assert.equal((await db.one("SELECT count(*) AS n FROM users"))?.n, 0);
+
+  await provision(rows.slice(0, 2));
+  const existing = await db.one("SELECT id, full_name, password FROM users WHERE email = ?", rows[0].email);
+  const updated = [
+    { ...rows[0], email: rows[0].email.toUpperCase(), fullName: "Changed", password: "4321" },
+    ...rows.slice(2),
+  ];
+  assert.ok(Buffer.byteLength(JSON.stringify(updated)) < 5000);
+  const batch = t.mock.method(db, "batch");
+  const guarded = t.mock.method(db, "guarded");
+  await provision(updated);
+  assert.ok(batch.mock.callCount() + guarded.mock.callCount() < 50, "must stay within D1's free-plan request limit");
+  await provision(updated);
+
+  assert.deepEqual(await db.query("SELECT email FROM users ORDER BY email"),
+    rows.map(({ email }) => email).sort().map((email) => ({ email })));
+  assert.deepEqual(await db.one("SELECT id, full_name, password FROM users WHERE email = ?", rows[0].email), existing);
+  assert.equal((await db.one("SELECT count(*) AS n FROM audit_logs WHERE action = 'users.bootstrap_user'"))?.n, rows.length);
+});
+
+test("bootstrap skips invalid rows without preventing valid accounts or student self-registration", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const { runtime, db, client } = await fixture(t, { BOOTSTRAP_USERS: JSON.stringify([
+    { role: "admin", email: "blank@example.test", fullName: "Blank", password: "" },
+    { role: "admin", email: "first@example.test", fullName: "First", password: "2468" },
+    { role: "teacher", email: "FIRST@example.test", fullName: "Duplicate", password: "2468" },
+    { role: "teacher", email: "invalid", fullName: "Invalid", password: "2468" },
+    { role: "student", email: "last@example.test", fullName: "Last", password: "2468" },
   ]) });
-  await assert.rejects(bootstrapConfiguredUsers(runtime.system), /entry 2: use a unique temporary password/);
+  await bootstrapConfiguredUsers(runtime.system);
+  assert.deepEqual(await db.query("SELECT email, role FROM users ORDER BY email"), [
+    { email: "first@example.test", role: "admin" }, { email: "last@example.test", role: "student" },
+  ]);
+  assert.deepEqual(warn.mock.calls.map(({ arguments: args }) => args[0]), [
+    "BOOTSTRAP_USERS entry 1 skipped: temporary password cannot be blank",
+    "BOOTSTRAP_USERS entry 3 skipped: duplicate email",
+    "BOOTSTRAP_USERS entry 4 skipped: expected role (admin, teacher, or student), email, fullName, and password",
+  ]);
+  assert.equal((await expectStatus(await client().request("GET", "/config"), 200)).selfRegistrationEnabled, true);
+});
+
+test("malformed bootstrap secrets are reported without failing startup", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const { runtime, db } = await fixture(t);
+  for (const BOOTSTRAP_USERS of ["{", "{}"]) {
+    await bootstrapConfiguredUsers({ ...runtime.system, env: { ...runtime.env, BOOTSTRAP_USERS } });
+  }
+  assert.deepEqual(warn.mock.calls.map(({ arguments: args }) => args[0]), [
+    "BOOTSTRAP_USERS ignored: expected a JSON array",
+    "BOOTSTRAP_USERS ignored: expected a JSON array",
+  ]);
   assert.equal((await db.one("SELECT count(*) AS n FROM users"))?.n, 0);
 });
 

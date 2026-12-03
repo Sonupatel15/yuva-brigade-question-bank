@@ -52,7 +52,7 @@ BOOTSTRAP_USERS='[
   { "role": "teacher", "email": "teacher1@jtdfoundation.org", "fullName": "Teacher 1", "password": "Teacher@123" },
   { "role": "teacher", "email": "teacher2@jtdfoundation.org", "fullName": "Teacher 2", "password": "Teacher@123" },
   { "role": "student", "email": "student1@jtdfoundation.org", "fullName": "Student 1", "password": "Student@123" },
-  { "role": "student", "email": "student2@jtdfoundation.org", "fullName": "Student 2", "password": "" }
+  { "role": "student", "email": "student2@jtdfoundation.org", "fullName": "Student 2", "password": "Student@123" }
 ]'
 
 # Required for SMTP: revoke any previously shared app passwords and use newly issued ones.
