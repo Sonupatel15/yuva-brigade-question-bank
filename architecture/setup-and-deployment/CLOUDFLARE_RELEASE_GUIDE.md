@@ -26,14 +26,16 @@ Use **Workers & Pages → qp-platform → Settings → Variables and Secrets →
 | `JWT_PRIVATE_KEY_CURRENT` | Required. Preserve the existing key when updating a live installation. For a new Worker, run `pnpm cli keys generate --out jwt.key` after installing dependencies. Paste the key value, then remove the private file securely. |
 | `JWT_PRIVATE_KEY_PREVIOUS` | Optional. Retain the previous key while rotating the current key if existing tokens still need to verify. |
 | `MAIL_SENDERS` | Required. A JSON array with `email`, `appPassword`, and `displayName` for each sender. If `username` is omitted, the sender email is the SMTP login. The Worker uses the SMTP host and port configured in `wrangler.json`. |
-| `BOOTSTRAP_USERS` | Optional, for initial account creation. A JSON array with `role` (`admin`, `teacher`, or `student`), `email`, `fullName`, and a unique temporary `password` per account. |
+| `BOOTSTRAP_USERS` | Optional, for initial account creation. A JSON array with `role` (`admin`, `teacher`, or `student`), `email`, `fullName`, and a non-blank temporary `password` per account. |
 | `TURNSTILE_SECRET` | Optional. Configure it only together with `TURNSTILE_SITE_KEY`, using a widget for the deployment hostname. |
 
 Use newly issued Gmail app passwords, not account passwords. Revoke any app password that has been shared. Verify delivery to a controlled inbox after deployment; checking the secret name does not test SMTP authentication.
 
-On the first API request after deployment, `BOOTSTRAP_USERS` creates missing accounts without changing or restoring existing ones. Everyone created by this secret must change their temporary password at first sign-in. It takes precedence over the legacy `BOOTSTRAP_ADMINS` and `BOOTSTRAP_ADMIN` settings. After checking that the accounts exist, remove any legacy bootstrap secrets you no longer use, then delete `BOOTSTRAP_USERS` to avoid retaining temporary passwords. Do not copy local demo accounts into Cloudflare.
+On the first API request after deployment, `BOOTSTRAP_USERS` creates missing accounts without changing or restoring existing ones. Blank passwords, malformed entries, and duplicate emails are skipped with a Worker log warning; a malformed list is ignored. Common and repeated temporary passwords are accepted, but distinct, hard-to-guess ones are recommended. Everyone created by this secret must choose a new password that meets the normal policy at first sign-in. This secret takes precedence over the legacy `BOOTSTRAP_ADMINS` and `BOOTSTRAP_ADMIN` settings. After checking that the accounts exist, remove any legacy bootstrap secrets you no longer use, then delete `BOOTSTRAP_USERS` to avoid retaining temporary passwords. Do not copy local demo accounts into Cloudflare.
 
-Passwords are stored as plaintext. Anyone with access to D1, its exports, or recovery copies can read them. Restrict access to those resources. Keep `SELF_REGISTRATION_ENABLED` off where public signup is not intended.
+There is no application limit on the number of entries, and `[]` is valid. Add entries to the existing list or replace it with just the new accounts; omitting an email does not delete the account. If the list exceeds [Cloudflare's 5 KB per-secret limit](https://developers.cloudflare.com/workers/platform/limits/#environment-variables), save a smaller group, open `/api/v1/health` to trigger bootstrap, verify the accounts, then repeat with the next group.
+
+Passwords are stored as plaintext. Anyone with access to D1, its exports, or recovery copies can read them. Restrict access to those resources. Production defaults to allowing student self-registration. An administrator can override that default under **Settings → Allow student self-registration**; a saved database setting takes precedence over `SELF_REGISTRATION_ENABLED`.
 
 ## Deploy
 
@@ -69,7 +71,7 @@ After provisioning resources and runtime secrets, open the existing `qp-platform
 
 Use [`.prod.vars.example`](../../.prod.vars.example) as the checklist for Builds, Production, and Previews Base. Push the prepared configuration to `main` and review the build and deploy logs. If Workers Builds rejects the Worker name, confirm that it is connected to `qp-platform` and that the deploy command selects `production` rather than the top-level local profile. Use the manual Wrangler path if the integration still blocks the release.
 
-Keep GitHub Actions' `PRODUCTION_DEPLOY_ENABLED` unset when using Workers Builds for production. The [CI workflow](../../.github/workflows/ci.yml) validates the `dev` bundle without credentials on pull requests and pushes. Its separate production job uses the `production` GitHub environment and only runs on a push to `main` when explicitly enabled.
+Keep GitHub Actions' `PRODUCTION_DEPLOY_ENABLED` unset when using Workers Builds for production. The [CI workflow](../../.github/workflows/ci.yml) validates the `dev` bundle without credentials on pull requests and pushes. Dependency audit findings are advisory and remain visible in the logs; install, test, and build failures still block CI. The separate production job uses the `production` GitHub environment and only runs on a push to `main` when explicitly enabled.
 
 ## Enable dev previews for pull requests
 
@@ -83,6 +85,7 @@ To publish a trusted branch preview manually after `wrangler login`, run `pnpm c
 ## Verify the release and know how to recover
 
 - Open `/` and `/api/v1/health` on the configured production origin. Health should report `status: "ok"`, `environment: "production"`, `database: "ok"`, and `schemaVersion` at or above `minSchemaVersion`.
+- If public student signup is intended, confirm `/api/v1/config` returns `selfRegistrationEnabled: true` and the login page shows **Create a student account**.
 - Confirm administrator sign-in, change temporary credentials, and remove bootstrap secrets. Verify a real email flow using a controlled test inbox. With test records, import a workbook using the [question-bank template](../../public/templates/question_bank_template.xlsx), create a paper, and exercise a test session. Verify R2-backed logo upload if your installation uses it.
 - If health fails, check the selected account, D1 binding and schema, Worker secrets, and deploy/runtime logs before retrying. A Worker version rollback restores code, not D1 or R2. Roll back only to a version compatible with the current bindings and schema; restore data separately using the recovery point or backup if needed.
 
