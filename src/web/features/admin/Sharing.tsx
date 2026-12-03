@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { Button, ErrorState, FormError, Loading, Dialog, SelectField, TextField, useUi } from "../../components/ui";
+import { Button, Check, ErrorState, FormError, HelpTip, Loading, Dialog, SelectField, TextField, useUi } from "../../components/ui";
 import { post, put } from "../../lib/api";
 import { useApi } from "../../lib/hooks";
-import { useQueryParam } from "../../lib/router";
+import { setQuery, useQueryParam } from "../../lib/router";
 import { FilterChecks } from "../questions/filters";
 
 type Resource = "papers" | "rooms" | "templates";
@@ -18,12 +18,22 @@ const permissions = [
   { value: "grade" as const, label: "View and grade" },
 ];
 
+export function ShareAfterSave({ checked, onChange }: { checked: boolean; onChange: (value: boolean) => void }): JSX.Element {
+  return <div className="row help-row">
+    <Check label="Set up sharing after saving" checked={checked} onChange={onChange} />
+    <HelpTip topic="Sharing after saving">Opens Share access after saving. No one gains access unless you choose a teacher or group and save their permissions.</HelpTip>
+  </div>;
+}
+
 export function ShareButton({ resource, id, readOnly = false }: { resource: Resource; id: string; readOnly?: boolean }): JSX.Element {
   const requested = useQueryParam("share") === "1";
   const [open, setOpen] = useState(requested);
   return <>
     <Button icon="users" onClick={() => setOpen(true)}>Share access</Button>
-    {open ? <ShareDialog resource={resource} id={id} readOnly={readOnly} onClose={() => setOpen(false)} /> : null}
+    {open ? <ShareDialog resource={resource} id={id} readOnly={readOnly} onClose={() => {
+      if (requested) setQuery({ share: undefined });
+      setOpen(false);
+    }} /> : null}
   </>;
 }
 

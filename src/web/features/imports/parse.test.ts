@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as workbook from "../../lib/xlsx";
 import { parseImportFile } from "./parse";
 
 describe("question import classifications", () => {
@@ -6,6 +7,39 @@ describe("question import classifications", () => {
     const file = new File(["Question,Option B,Option A,Correct Answer\nIs the answer yes?,No,Yes,A\n"], "questions.csv");
     const result = await parseImportFile(file);
     expect(result.mcq).toMatchObject([{ options: ["Yes", "No", "", "", "", ""], correctAnswer: "A" }]);
+  });
+
+  it("recognizes an MCQ-only workbook with a custom sheet name", async () => {
+    const read = vi.spyOn(workbook, "readXlsx").mockResolvedValue({
+      Sheet1: [["Question", "Option 1", "Option 2", "Correct Option"], ["Pick a list", "Red, blue", "Green", "1"]],
+    });
+    try {
+      const result = await parseImportFile(new File([], "questions.xlsx"));
+      expect(result.mcq).toMatchObject([{ options: ["Red, blue", "Green", "", "", "", ""], correctAnswer: "1" }]);
+      expect(result.descriptive).toEqual([]);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("keeps quoted CSV commas and escaped quotes inside their original cells", async () => {
+    const file = new File([
+      "Question,Option 1,Option 2,Option 3,Correct Option\r\n",
+      '"Which, if any?","Red, ""bright"" blue",Green,Yellow,"A,C"\r\n',
+    ], "questions.csv");
+    const result = await parseImportFile(file);
+    expect(result.mcq).toMatchObject([{
+      question: "Which, if any?", options: ['Red, "bright" blue', "Green", "Yellow", "", "", ""], correctAnswer: "A,C",
+    }]);
+  });
+
+  it.each([
+    ["Pick a list,Red, blue,Green,A\n", "more columns than the header"],
+    ['Pick a list,"Red, blue,Green,A\n', "invalid quotes"],
+    ['Pick a list,"Red, blue" ribbon,Green,A\n', "invalid quotes"],
+  ])("rejects malformed CSV rather than shifting options (%s)", async (row, error) => {
+    const file = new File(["Question,Option 1,Option 2,Correct Answer\n", row], "questions.csv");
+    await expect(parseImportFile(file)).rejects.toThrow(`CSV row 2 has ${error}`);
   });
 
   it("reports unsupported populated option columns instead of dropping answers", async () => {

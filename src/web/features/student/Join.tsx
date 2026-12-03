@@ -5,7 +5,7 @@ import { Button, FormError, TextField } from "../../components/ui";
 import { ApiError, get, post } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
 import { fmtDateTime, fmtMarks } from "../../lib/format";
-import { Link, navigate } from "../../lib/router";
+import { Link, navigate, useQueryParam } from "../../lib/router";
 import type { JoinInfo } from "../../lib/types";
 
 /** Join by code (spec 20.2). Works without login when the session allows guests. */
@@ -17,7 +17,9 @@ export function JoinPage({ code }: { code?: string }): JSX.Element {
   const [name, setName] = useState(user?.fullName ?? "");
   const [roll, setRoll] = useState("");
   const [resumeKey, setResumeKey] = useState("");
-  const [showResume, setShowResume] = useState(false);
+  const resumeRequested = useQueryParam("resume") === "1";
+  const [showResume, setShowResume] = useState(resumeRequested);
+  const [resumeError, setResumeError] = useState<unknown>(null);
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [issuedKey, setIssuedKey] = useState<{ key: string; attemptId: string } | null>(null);
@@ -32,13 +34,15 @@ export function JoinPage({ code }: { code?: string }): JSX.Element {
   const start = async (useResume: boolean): Promise<void> => {
     if (!info) return;
     setBusy(true);
-    setError(null);
+    if (useResume) setResumeError(null);
+    else setError(null);
     try {
       const r = await post<{ attemptId: string; resumeKey?: string }>(`/join/${info.code}`, useResume ? { resumeKey } : { guestName: name, guestRollNumber: roll, turnstileToken: token });
       if (r.resumeKey) setIssuedKey({ key: r.resumeKey, attemptId: r.attemptId });
       else navigate(`/test/${r.attemptId}`);
     } catch (e) {
       if (e instanceof ApiError && e.code === "login_required") navigate(`/login?next=${encodeURIComponent(`/join/${info.code}`)}`);
+      else if (useResume) setResumeError(e);
       else setError(e);
     } finally {
       setBusy(false);
@@ -58,7 +62,7 @@ export function JoinPage({ code }: { code?: string }): JSX.Element {
     return shell(
       <>
         <h1>Your resume key</h1>
-        <p>Write this down. If your browser closes, use it to continue the same attempt on any device before the time ends.</p>
+        <p>Save this private key and session code <strong>{info?.code}</strong>. Use them to resume your attempt or view your test results when they’re released.</p>
         <div className="big-code" style={{ fontSize: "1.3rem", wordBreak: "break-all", letterSpacing: "0.08em" }}>{issuedKey.key}</div>
         <Button variant="primary" style={{ width: "100%", marginTop: 16 }} onClick={() => navigate(`/test/${issuedKey.attemptId}`)}>Start the test</Button>
       </>,
@@ -68,6 +72,7 @@ export function JoinPage({ code }: { code?: string }): JSX.Element {
     return shell(
       <form onSubmit={(e) => { e.preventDefault(); if (entered.trim()) navigate(`/join/${entered.trim().toUpperCase()}`); }}>
         <h1>Enter the session code</h1>
+        <p>Use your session code to join a test or find a previous guest attempt.</p>
         <TextField label="Session code" value={entered} onChange={(v) => setEntered(v.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6))} placeholder="ABC234" autoFocus />
         <Button type="submit" variant="primary" style={{ width: "100%" }} disabled={entered.length < 6}>Continue</Button>
         <hr className="sep" />
@@ -77,6 +82,9 @@ export function JoinPage({ code }: { code?: string }): JSX.Element {
   }
   if (!info) return shell(error ? <><FormError error={error} /><Link to="/join">Try another code</Link></> : <p>Loading...</p>);
   const open = info.status === "open";
+  const ended = info.status === "closed" || info.status === "archived";
+  const canResume = !user && (open || ended);
+  const showRecovery = canResume && (ended || showResume);
   return shell(
     <>
       <h1>{info.title}</h1>
@@ -110,13 +118,17 @@ export function JoinPage({ code }: { code?: string }): JSX.Element {
           <p className="small muted" style={{ marginTop: 8 }}>Have an account? <Link to={`/login?next=${encodeURIComponent(`/join/${info.code}`)}`}>Log in to join</Link></p>
         </form>
       )}
-      {open && !user ? (
-        <div style={{ marginTop: 12 }}>
-          <Button variant="ghost" size="sm" onClick={() => setShowResume(!showResume)}>I have a resume key</Button>
-          {showResume ? (
-            <form onSubmit={(e) => { e.preventDefault(); void start(true); }}>
-              <TextField label="Resume key" value={resumeKey} onChange={setResumeKey} />
-              <Button type="submit" busy={busy} disabled={!resumeKey.trim()}>Resume</Button>
+      {canResume ? (
+        <div style={{ marginTop: 16 }}>
+          {ended ? <h2>View test results</h2> : (
+            <Button variant="ghost" aria-expanded={showRecovery} onClick={() => setShowResume(!showResume)}>Resume or view results</Button>
+          )}
+          {showRecovery ? (
+            <form aria-label="Recover guest attempt" onSubmit={(e) => { e.preventDefault(); void start(true); }}>
+              <p className="small muted">Enter the private resume key you received when you joined as a guest.</p>
+              <FormError error={resumeError} />
+              <TextField label="Resume key" value={resumeKey} onChange={setResumeKey} required autoComplete="off" disabled={busy} />
+              <Button type="submit" variant={ended ? "primary" : "default"} busy={busy} disabled={!resumeKey.trim()}>{ended ? "View test results" : "Open my attempt"}</Button>
             </form>
           ) : null}
         </div>

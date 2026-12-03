@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ApiError, bool, conflict, id, invalid, json, notFound, num, parse, stmt, str } from "../core.ts";
 import type { Context, Row } from "../core.ts";
+import { paperHasDeductions } from "../papers/index.ts";
 import {
   applyDue, attemptDeadline, attemptResult, effectiveDeduction, gradePending, guardedSessionChange, nowISO, nNum, nStr, readAnswers, readLayout,
   readTime, resultsReleased, roomItems, scoreStatement, timeISO, truncateBytes,
@@ -25,8 +26,7 @@ async function roomByCode(c: Context): Promise<Row> {
 export async function joinInfo(c: Context) {
   const room = await roomByCode(c), roomId = str(room, "id");
   const useQuestionDeductions = bool(room, "use_question_deductions");
-  const hasQuestionDeductions = useQuestionDeductions && Boolean(await c.db.one(`SELECT 1 AS found FROM paper_items
-    WHERE paper_id = ? AND section = 'mcq' AND deleted_at IS NULL AND negative_mark > 0 LIMIT 1`, str(room, "paper_id")));
+  const hasQuestionDeductions = useQuestionDeductions && await paperHasDeductions(c, str(room, "paper_id"));
   const attempts = c.actor.userId ? await c.db.query(
     "SELECT id, status FROM attempts WHERE room_id = ? AND user_id = ? AND deleted_at IS NULL", roomId, c.actor.userId,
   ) : [];
@@ -185,7 +185,8 @@ export async function getAttempt(c: Context) {
   });
   const status = str(attempt, "status");
   return {
-    id: str(attempt, "id"), status, roomTitle: str(room, "title"), roomStatus: str(room, "status"), serverTime: nowISO(c),
+    id: str(attempt, "id"), status, guest: !str(attempt, "user_id"), roomCode: str(room, "code"),
+    roomTitle: str(room, "title"), roomStatus: str(room, "status"), serverTime: nowISO(c),
     startedAt: str(attempt, "started_at"), deadlineAt: nStr(attempt, "deadline_at"), durationMinutes: nNum(room, "duration_minutes"),
     submittedAt: nStr(attempt, "submitted_at"), negativeMark: bool(room, "use_question_deductions") ? 0 : num(room, "negative_mark"),
     maxScore: num(attempt, "max_score"), questions, answers: readAnswers(attempt), resultsVisibility: str(room, "results_visibility"),

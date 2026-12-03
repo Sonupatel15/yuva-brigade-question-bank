@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { maxAnswerLines, maxPaperFooterLength } from "../../shared/paper-layout.ts";
 import { ApiError, num, str, type Context, type SqlValue } from "../core.ts";
 
 export const text = z.string().nullish().transform((v) => v ?? "");
@@ -7,10 +8,12 @@ export const decimal = z.number().nullish().transform((v) => v ?? 0);
 export const flag = z.boolean().nullish().transform((v) => v ?? false);
 export const texts = z.array(z.string()).nullish().transform((v) => v ?? null);
 const customCounts = z.record(z.string(), z.number().int()).nullish().transform((v) => v ?? null);
+export const answerLinesSchema = z.number().int().min(0).max(maxAnswerLines);
 
 export const detailsSchema = z.object({
   title: text, examName: text, className: text, subject: text, date: text,
   durationMinutes: int, instructions: text,
+  footerText: z.string().trim().max(maxPaperFooterLength).optional(),
 }).nullish().transform((v) => v ?? ({
   title: "", examName: "", className: "", subject: "", date: "", durationMinutes: 0, instructions: "",
 }));
@@ -34,7 +37,10 @@ export const generateSchema = z.object({
   filters: filtersSchema, excludeUsedWithinDays: int,
   marksOverride: z.object({ mcq: decimal, descriptive: decimal }).nullish().transform((v) => v ?? null),
   negativeMarkOverride: z.number().nullish().transform((v) => v ?? undefined),
-  sets: int, shuffleOptions: flag, order: text, templateId: text, details: detailsSchema, seed: int,
+  negativeMarkMode: z.enum(["absolute", "percentage"]).optional(),
+  answerLines: answerLinesSchema.default(0),
+  sets: int, shuffleQuestions: z.boolean().nullish().transform((v) => v ?? true),
+  shuffleOptions: flag, order: text, templateId: text, details: detailsSchema, seed: int,
 });
 export type GenerateInput = z.output<typeof generateSchema>;
 export type Section = "mcq" | "descriptive";
@@ -54,20 +60,20 @@ export const insufficientQuestions = (details: unknown) =>
 export function normaliseGenerate(input: GenerateInput): GenerateInput {
   const errors: { field: string; message: string }[] = [];
   const add = (field: string, message: string) => errors.push({ field, message });
-  if (input.marksOverride && (input.marksOverride.mcq < 0 || input.marksOverride.descriptive < 0)) {
-    add("marksOverride", "Marks per question cannot be negative");
+  if (input.marksOverride && Object.values(input.marksOverride).some((n) => n < 0 || n > 1000 || Math.abs(n - round2(n)) > 1e-9)) {
+    add("marksOverride", "Marks per question must be between 0 and 1,000, with at most two decimal places");
   }
-  if (input.negativeMarkOverride !== undefined) {
-    if (input.negativeMarkOverride < 0 || input.negativeMarkOverride > 100) {
-      add("negativeMarkOverride", "Deduction must be between 0 and 100");
-    } else {
-      input.negativeMarkOverride = round2(input.negativeMarkOverride);
-    }
+  const deduction = input.negativeMarkOverride;
+  if (deduction === undefined ? input.negativeMarkMode === "percentage"
+    : deduction < 0 || deduction > 100 || Math.abs(deduction - round2(deduction)) > 1e-9) {
+    const unit = input.negativeMarkMode === "percentage" ? "percent" : "marks";
+    add("negativeMarkOverride", `Enter a deduction from 0 to 100 ${unit}, with at most two decimal places`);
   }
   if (!["auto", "manual", "mixed"].includes(input.selectionMode)) {
     add("selectionMode", "Choose automatic, manual or mixed");
   }
-  if (!input.details.title.trim()) add("details.title", "Title is required");
+  input.details.title = input.details.title.trim();
+  input.details.examName = input.details.examName.trim();
   input.sets ||= 1;
   if (input.sets < 1 || input.sets > 5) add("sets", "1 to 5 sets");
   if (input.mcqCount < 0 || input.mcqCount > 500 || input.descriptiveCount < 0 || input.descriptiveCount > 200) {

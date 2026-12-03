@@ -1,10 +1,33 @@
 import { Pagination } from "../../components/ui";
+import { yuvaArtwork, yuvaLetterhead, type ArtworkSlot } from "../../../shared/paper-branding";
 import { fmtMarks } from "../../lib/format";
 import { useListPage } from "../../lib/hooks";
 import type { RenderModel } from "../../lib/types";
+import { paperDisplay } from "./paperDisplay";
+import { PaperWatermarks } from "./PaperWatermarks";
+
+export function PaperFooterArtwork({ model }: { model: RenderModel }): JSX.Element | null {
+  const { footer, footerArtwork } = model.template;
+  if (!footerArtwork) return null;
+  const { keyLabel } = paperDisplay(model);
+  return (
+    <div className="paper-footer-artwork">
+      <img src={footerArtwork} alt="" width={1488} height={455} />
+      {footer || keyLabel ? (
+        <div className="paper-footer-caption">
+          {footer ? <div>{footer}</div> : null}
+          {keyLabel ? <div className="mono">{keyLabel}</div> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 /** Screen and print rendering of a render model (spec 19). The same model feeds the DOCX builder. */
-export function PaperPreview({ model, logoUrls, paginated = false }: { model: RenderModel; logoUrls?: Record<string, string>; paginated?: boolean }): JSX.Element {
+export function PaperPreview({ model, logoUrls, paginated = false, onMoveWatermark }: {
+  model: RenderModel; logoUrls?: Record<string, string>; paginated?: boolean;
+  onMoveWatermark?: (slot: ArtworkSlot, x: number, y: number) => void;
+}): JSX.Element {
   const t = model.template;
   const p = model.paper;
   const isKey = model.kind === "answer_key";
@@ -13,18 +36,24 @@ export function PaperPreview({ model, logoUrls, paginated = false }: { model: Re
   const sections = paginated
     ? model.sections.map((section) => ({ ...section, items: section.items.filter((item) => numbers.has(item.number)) })).filter((section) => section.items.length > 0)
     : model.sections;
-  const logoBox = 64 * (t.logoScale ?? 100) / 100;
+  const branded = t.letterhead === "yuva-brigade";
+  const { metadata, instructions, candidateFields, keyLabel } = paperDisplay(model);
+  const scale = (t.logoScale ?? 100) / 100;
+  const logoBox = 64 * scale;
   const logo = (pos: string): JSX.Element => (
-    <span className="logo-stack">
+    <span className={`logo-stack logo-${pos}`}>
       {t.logos.filter((l) => l.position === pos).map((l) => (
-        <img key={l.url} src={logoUrls?.[l.url] ?? l.url} alt="Logo" style={{ maxHeight: logoBox, maxWidth: `min(${logoBox}px, 22vw)` }} />
+        <img key={l.url} src={logoUrls?.[l.url] ?? l.url}
+          alt={l.url === yuvaArtwork.left ? "Vande Mataram (Kannada)" : l.url === yuvaArtwork.right ? "Yuva Brigade" : "Logo"}
+          style={{ maxHeight: logoBox, maxWidth: branded ? `${Math.min(1, yuvaLetterhead.logoWidth * scale) * 100}%` : `min(${logoBox}px, 22vw)` }} />
       ))}
     </span>
   );
   return (
-    <article className="paper-sheet" style={{ fontSize: `${t.fontSize}pt` }}>
-      <header className="ph">
-        <div className="logos">
+    <article className={`paper-sheet${branded ? " yuva-letterhead" : ""}${t.pageSize === "Letter" ? " letter-sheet" : ""}`} style={{ fontSize: `${t.fontSize}pt` }}>
+      <PaperWatermarks marks={t.watermarks} onMove={onMoveWatermark} />
+      {t.logos.length || t.institution || t.address || t.headerLines.length || p.exam || p.title || isKey ? <header className="ph">
+        {t.logos.length || t.institution || t.address || t.headerLines.length ? <div className="logos" style={branded ? { gridTemplateColumns: yuvaLetterhead.columns.map((width) => `minmax(0, ${width}fr)`).join(" ") } : undefined}>
           {logo("left")}
           <div>
             {t.logos.some((l) => l.position === "centre") ? <div>{logo("centre")}</div> : null}
@@ -33,38 +62,30 @@ export function PaperPreview({ model, logoUrls, paginated = false }: { model: Re
             {t.headerLines.map((h, i) => <div key={i}>{h}</div>)}
           </div>
           {logo("right")}
-        </div>
-        <div style={{ fontWeight: 700, marginTop: 8, fontSize: "1.1em" }}>{p.exam || p.title}</div>
-        {p.exam && p.title !== p.exam ? <div>{p.title}</div> : null}
+        </div> : null}
+        {p.exam || p.title ? <div style={{ fontWeight: 700, marginTop: 8, fontSize: "1.1em" }}>{p.exam || p.title}</div> : null}
+        {p.exam && p.title && p.title !== p.exam ? <div>{p.title}</div> : null}
         {isKey ? <div style={{ fontWeight: 700, marginTop: 4, color: "#a00" }}>Answer Key - For Evaluator Use Only</div> : null}
-      </header>
-      <div className="meta">
-        <span>{p.class ? `Class: ${p.class}` : ""}{p.subject ? `${p.class ? " | " : ""}Subject: ${p.subject}` : ""}</span>
-        <span>{p.date ? `Date: ${p.date}` : ""}</span>
-      </div>
-      <div className="meta">
-        <span>{p.durationMinutes ? `Time: ${p.durationMinutes} minutes` : ""}</span>
-        <span>Maximum marks: {fmtMarks(p.totalMarks)}</span>
-        {model.sections.length && model.setCode ? <span>Set {model.setCode}</span> : null}
-      </div>
-      {!isKey && t.candidateFields.length ? (
+      </header> : null}
+      {metadata.map((row, i) => <div className="meta" key={i}>{row.map((entry) => <span key={entry}>{entry}</span>)}</div>)}
+      {candidateFields.length ? (
         <div className="cand">
-          {t.candidateFields.map((f) => <span key={f}>{f}:</span>)}
+          {candidateFields.map((f) => <span key={f}>{f}:</span>)}
         </div>
       ) : null}
-      {!isKey && (t.instructions || p.instructions) ? (
+      {instructions ? (
         <div style={{ margin: "10px 0" }}>
           <strong>General instructions</strong>
-          <div className="pre">{[t.instructions, p.instructions].filter(Boolean).join("\n")}</div>
+          <div className="pre">{instructions}</div>
         </div>
       ) : null}
       {paginated ? <Pagination {...page.controls} label={isKey ? "Answer key pages" : "Question paper pages"} /> : null}
       {sections.map((s) => (
         <section className="sec" key={s.key}>
-          <h3>
-            <span>{s.title}</span>
-            <span>{fmtMarks(s.totalMarks)} marks</span>
-          </h3>
+          {t.display?.sectionHeadings !== false || t.display?.maximumMarks !== false ? <h3>
+            {t.display?.sectionHeadings !== false ? <span>{s.title}</span> : null}
+            {t.display?.maximumMarks !== false ? <span>{fmtMarks(s.totalMarks)} marks</span> : null}
+          </h3> : null}
           {s.instructions && !isKey ? <p style={{ fontStyle: "italic" }}>{s.instructions}</p> : null}
           {s.items.map((it) => (
             <div className="q" key={it.number}>
@@ -102,10 +123,13 @@ export function PaperPreview({ model, logoUrls, paginated = false }: { model: Re
           ))}
         </section>
       ))}
-      <footer className="foot">
-        <span>{t.footer}</span>
-        {isKey ? <span className="mono">{model.publicId} / Set {model.setCode}</span> : <span />}
-      </footer>
+      {!t.footerArtwork && (t.footer || keyLabel) ? (
+        <footer className="foot">
+          <span>{t.footer}</span>
+          {keyLabel ? <span className="mono">{keyLabel}</span> : null}
+        </footer>
+      ) : null}
+      {t.footerArtwork ? <PaperFooterArtwork model={model} /> : null}
     </article>
   );
 }

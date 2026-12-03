@@ -5,10 +5,9 @@ import {
   type Actor, type Context, type Row, type Router, type SqlValue, type Statement,
 } from "../core.ts";
 import {
-  dummyVerify, hashPassword, hashingEnabled, issueToken, passwordPolicy, randomToken, readToken, tokenHash,
-  unixSeconds, verifyPassword,
+  issueToken, passwordPolicy, passwordsMatch, randomToken, readToken, tokenHash, unixSeconds,
 } from "./crypto.ts";
-import { ensureDefaultTemplate } from "../papers/templates.ts";
+import { ensureBuiltInTemplates } from "../papers/templates.ts";
 
 export { generateKey, validateKeys } from "./crypto.ts";
 
@@ -160,8 +159,7 @@ function clearSession(c: Context): void {
 async function login(c: Context) {
   const inData = parse(loginInput, await c.body() ?? {});
   const user = await byEmail(c, inData.email);
-  if (!user) {
-    await dummyVerify(c.env, inData.password);
+  if (!user || typeof user.password !== "string") {
     await c.db.batch(c.audit("auth.login_failed", "user", "", undefined, { email: normEmail(inData.email), reason: "unknown" }))
       .catch(() => undefined);
     throw badLogin();
@@ -182,8 +180,8 @@ async function login(c: Context) {
   if (status === "disabled") {
     throw new ApiError(403, "account_disabled", "This account is disabled. Contact an administrator.");
   }
-  const oldHash = str(user, "password_hash");
-  const [ok, rehash] = await verifyPassword(c.env, oldHash, inData.password);
+  const storedPassword = user.password;
+  const ok = passwordsMatch(storedPassword, inData.password);
   if (status === "unverified") {
     if (ok) throw new ApiError(403, "email_unverified", "Please verify your email address first. You can resend the verification email.");
     throw badLogin();
@@ -194,7 +192,7 @@ async function login(c: Context) {
       stmt(`UPDATE users SET failed_login_count = failed_login_count + 1, updated_at = ?,
         status = CASE WHEN failed_login_count >= 9 THEN 'locked' ELSE status END,
         locked_until = CASE WHEN failed_login_count >= 9 THEN ? ELSE locked_until END
-        WHERE id = ? AND deleted_at IS NULL AND password_hash = ? AND status = ?`, at, lockedUntil, userId, oldHash, storedStatus),
+        WHERE id = ? AND deleted_at IS NULL AND password = ? AND status = ?`, at, lockedUntil, userId, storedPassword, storedStatus),
     ];
     if (num(user, "failed_login_count") >= 9) statements.push(c.audit("auth.lockout", "user", userId));
     statements.push(c.audit("auth.login_failed", "user", userId));
@@ -205,16 +203,12 @@ async function login(c: Context) {
   if (inData.role && inData.role !== role) {
     throw new ApiError(403, "login_role_mismatch", "Select the account type assigned to your account and try again.");
   }
-  const at = now.toISOString(), sets = ["failed_login_count = 0", "locked_until = NULL", "status = ?", "last_login_at = ?", "updated_at = ?"];
-  const values: SqlValue[] = [status, at, at];
-  if (rehash) {
-    sets.push("password_hash = ?", "password_scheme = ?");
-    values.push(...await hashPassword(c.env, inData.password));
-  }
+  const at = now.toISOString();
   const s = session(c, user, (inData.rememberMe ? 30 : 7) * day, id());
-  const changed = await guardIdentity(c, stmt(`UPDATE users SET ${sets.join(", ")}
-    WHERE id = ? AND deleted_at IS NULL AND password_hash = ? AND status = ? AND token_version = ?`,
-  ...values, userId, oldHash, storedStatus, num(user, "token_version")),
+  const changed = await guardIdentity(c, stmt(`UPDATE users SET failed_login_count = 0, locked_until = NULL,
+    status = ?, last_login_at = ?, updated_at = ?
+    WHERE id = ? AND deleted_at IS NULL AND password = ? AND status = ? AND token_version = ?`,
+  status, at, at, userId, storedPassword, storedStatus, num(user, "token_version")),
   auditAs(c, userId, role, "auth.login", "user", userId),
   stmt(`${insertSession} VALUES (?, ?, ?, ?, ?, ?, ?)`, ...s.args));
   if (!changed) throw badLogin();
@@ -242,7 +236,7 @@ async function refresh(c: Context) {
       throw unauthenticated("Session expired, please log in again");
     }
     const user = await byId(c, userId);
-    if (!user || !activeSessionStatus(user)) throw unauthenticated();
+    if (!user || user.password == null || !activeSessionStatus(user)) throw unauthenticated();
     const s = session(c, user, expires - issued, family, now);
     const rotated = await guardIdentity(c,
       stmt("UPDATE refresh_tokens SET revoked_at = ?, revoke_reason = 'rotated', replaced_by = ? WHERE id = ? AND revoked_at IS NULL",
@@ -291,23 +285,24 @@ async function changePassword(c: Context) {
   const input = parse(passwordInput, await c.body() ?? {});
   const userId = c.actor.userId, user = await byId(c, userId);
   if (!user) throw unauthenticated();
-  const oldHash = str(user, "password_hash");
-  const [ok] = await verifyPassword(c.env, oldHash, input.currentPassword);
-  if (!ok) throw invalid("currentPassword", "Current password is incorrect");
+  const storedPassword = user.password;
+  if (typeof storedPassword !== "string" || !passwordsMatch(storedPassword, input.currentPassword)) {
+    throw invalid("currentPassword", "Current password is incorrect");
+  }
   const issue = passwordPolicy(input.newPassword);
   if (issue) throw invalid("newPassword", issue);
   if (input.newPassword === input.currentPassword) {
     throw invalid("newPassword", "Choose a password different from the current one");
   }
-  const [hash, scheme] = await hashPassword(c.env, input.newPassword), now = timeString(c);
+  const now = timeString(c);
   const version = num(user, "token_version");
   const updated = { ...user, token_version: version + 1, status: "active", must_change_password: 0 };
   const s = session(c, updated, 7 * day, id());
   const changed = await guardIdentity(c,
-    stmt(`UPDATE users SET password_hash = ?, password_scheme = ?, password_changed_at = ?, must_change_password = 0,
+    stmt(`UPDATE users SET password = ?, password_changed_at = ?, must_change_password = 0,
       status = 'active', token_version = token_version + 1, updated_at = ?, updated_by = ?
-      WHERE id = ? AND deleted_at IS NULL AND token_version = ? AND password_hash = ?`,
-    hash, scheme, now, now, userId, userId, version, oldHash),
+      WHERE id = ? AND deleted_at IS NULL AND token_version = ? AND password = ?`,
+    input.newPassword, now, now, userId, userId, version, storedPassword),
     revokeUser(now, "password_change", userId),
     stmt(`${insertSession} VALUES (?, ?, ?, ?, ?, ?, ?)`, ...s.args),
     c.audit("auth.password_change", "user", userId),
@@ -345,11 +340,10 @@ async function register(c: Context) {
   if (!await c.hit("register:ip", c.actor.ip, 20).catch(() => false)) throw rateLimited();
   if (await byEmail(c, email)) return genericRegister;
   const now = timeString(c), userId = id(), token = randomToken(32);
-  const [hash, scheme] = await hashPassword(c.env, input.password);
   try {
     await c.db.batch(
-      stmt(`INSERT INTO users(id, email, full_name, password_hash, password_scheme, role, status, roll_number, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, 'student', 'unverified', ?, ?, ?)`, userId, email, name, hash, scheme, optional(input.rollNumber), now, now),
+      stmt(`INSERT INTO users(id, email, full_name, password, role, status, roll_number, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 'student', 'unverified', ?, ?, ?)`, userId, email, name, input.password, optional(input.rollNumber), now, now),
       createToken(c, userId, "email_verify", token, day),
       c.mail.enqueue(email, "verify_email", { name, token }),
       auditAs(c, userId, "student", "users.register", "user", userId, { email }),
@@ -417,13 +411,13 @@ async function resetFromToken(c: Context, purpose: "password_reset" | "invite") 
   const token = await consumeToken(c, input.token, purpose);
   const userId = str(token, "user_id"), user = await byId(c, userId);
   if (!user || str(user, "status") === "disabled") throw invalidLink();
-  const [hash, scheme] = await hashPassword(c.env, input.password), now = timeString(c);
+  const now = timeString(c);
   const changed = await guardIdentity(c,
     stmt(`UPDATE auth_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL AND expires_at > ?
       AND EXISTS (SELECT 1 FROM users WHERE id = ? AND deleted_at IS NULL AND status <> 'disabled')`, now, str(token, "id"), now, userId),
-    stmt(`UPDATE users SET password_hash = ?, password_scheme = ?, password_changed_at = ?, must_change_password = 0,
+    stmt(`UPDATE users SET password = ?, password_changed_at = ?, must_change_password = 0,
       status = 'active', email_verified_at = COALESCE(email_verified_at, ?), failed_login_count = 0, locked_until = NULL,
-      token_version = token_version + 1, updated_at = ? WHERE id = ?`, hash, scheme, now, now, now, userId),
+      token_version = token_version + 1, updated_at = ? WHERE id = ?`, input.password, now, now, now, userId),
     revokeUser(now, "password_reset", userId),
     c.audit(purpose === "invite" ? "users.invite_accepted" : "auth.password_reset", "user", userId),
   );
@@ -477,10 +471,9 @@ async function createUser(c: Context, input: CreateUser) {
 
   const userId = id(), now = timeString(c), status = tempPassword ? "active" : "pending";
   const roll = optional(input.rollNumber), mustChange = Boolean(tempPassword);
-  const [hash, scheme] = await hashPassword(c.env, tempPassword || randomToken(24));
-  const statements = [stmt(`INSERT INTO users(id, email, full_name, password_hash, password_scheme, role, status, roll_number,
-    must_change_password, created_at, created_by, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  userId, email, name, hash, scheme, role, status, roll, mustChange, now, c.actor.userId, now, c.actor.userId)];
+  const statements = [stmt(`INSERT INTO users(id, email, full_name, password, role, status, roll_number,
+    must_change_password, created_at, created_by, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  userId, email, name, tempPassword || null, role, status, roll, mustChange, now, c.actor.userId, now, c.actor.userId)];
   if (!tempPassword) {
     const token = randomToken(32);
     statements.push(createToken(c, userId, "invite", token, 3 * day), c.mail.enqueue(email, "invite", { name, token, role }));
@@ -618,11 +611,11 @@ async function setTempPassword(c: Context, userId: string, password: string) {
   await managedUser(c, userId);
   const tempPassword = password || `Tmp${randomToken(6)}`, issue = passwordPolicy(tempPassword);
   if (issue) throw invalid("tempPassword", issue);
-  const [hash, scheme] = await hashPassword(c.env, tempPassword), now = timeString(c);
+  const now = timeString(c);
   await c.db.batch(
-    stmt(`UPDATE users SET password_hash = ?, password_scheme = ?, must_change_password = 1, status = 'pending',
+    stmt(`UPDATE users SET password = ?, must_change_password = 1, status = 'pending',
       failed_login_count = 0, locked_until = NULL, token_version = token_version + 1, updated_at = ?, updated_by = ? WHERE id = ?`,
-    hash, scheme, now, c.actor.userId, userId),
+    tempPassword, now, c.actor.userId, userId),
     revokeUser(now, "temp_password", userId),
     c.audit("users.temp_password", "user", userId),
   );
@@ -636,24 +629,24 @@ export async function bootstrapAdmin(c: Context): Promise<string> {
   if (!email || !password) throw invalid("config", "ADMIN_EMAIL and ADMIN_DEFAULT_PASSWORD must be set (in .dev.vars or the environment)");
   const existing = await existingAdmin(c);
   if (existing) {
-    await ensureDefaultTemplate(c, str(existing, "id"));
+    await ensureBuiltInTemplates(c, str(existing, "id"));
     return "An admin already exists; nothing changed.";
   }
-  const userId = id(), now = timeString(c), [hash, scheme] = await hashPassword(c.env, password);
+  const userId = id(), now = timeString(c);
   const inserted = await guardIdentity(c,
-    stmt(`INSERT INTO users(id, email, full_name, password_hash, password_scheme, role, status, must_change_password,
+    stmt(`INSERT INTO users(id, email, full_name, password, role, status, must_change_password,
       email_verified_at, created_at, updated_at)
-      SELECT ?, ?, 'Administrator', ?, ?, 'admin', 'pending', 1, ?, ?, ?
+      SELECT ?, ?, 'Administrator', ?, 'admin', 'pending', 1, ?, ?, ?
       WHERE NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin' AND deleted_at IS NULL)`,
-    userId, email, hash, scheme, now, now, now),
+    userId, email, password, now, now, now),
     auditAs(c, userId, "admin", "users.bootstrap_admin", "user", userId, { email }, false),
   );
   if (!inserted) {
     const admin = await existingAdmin(c);
-    if (admin) await ensureDefaultTemplate(c, str(admin, "id"));
+    if (admin) await ensureBuiltInTemplates(c, str(admin, "id"));
     return "An admin already exists; nothing changed.";
   }
-  await ensureDefaultTemplate(c, userId);
+  await ensureBuiltInTemplates(c, userId);
   return `Admin ${email} created. The password must be changed at first login.`;
 }
 
@@ -679,21 +672,82 @@ export async function bootstrapAdmins(c: Context, raw: string): Promise<string[]
       messages.push(`${email}: exists`);
       continue;
     }
-    const userId = id(), now = timeString(c), [hash, scheme] = await hashPassword(c.env, admin.password);
+    const userId = id(), now = timeString(c);
     const mustChange = admin.mustChangePassword ? 1 : 0;
     const inserted = await guardIdentity(c,
-      stmt(`INSERT INTO users(id, email, full_name, password_hash, password_scheme, role, status, must_change_password,
+      stmt(`INSERT INTO users(id, email, full_name, password, role, status, must_change_password,
         email_verified_at, created_at, updated_at)
-        SELECT ?, ?, ?, ?, ?, 'admin', ?, ?, ?, ?, ?
+        SELECT ?, ?, ?, ?, 'admin', ?, ?, ?, ?, ?
         WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = ? AND deleted_at IS NULL)`,
-      userId, email, admin.fullName, hash, scheme, mustChange ? "pending" : "active", mustChange, now, now, now, email),
+      userId, email, admin.fullName, admin.password, mustChange ? "pending" : "active", mustChange, now, now, now, email),
       auditAs(c, userId, "admin", "users.bootstrap_admin", "user", userId, { email }, false),
     );
     messages.push(`${email}: ${inserted ? "created" : "exists"}`);
   }
   const first = await existingAdmin(c);
-  if (first) await ensureDefaultTemplate(c, str(first, "id"));
+  if (first) await ensureBuiltInTemplates(c, str(first, "id"));
   return messages;
+}
+
+const bootstrapUsersSchema = z.array(z.strictObject({
+  role: z.enum(["admin", "teacher", "student"]),
+  email: z.email(),
+  password: z.string(),
+  fullName: z.string().trim().min(1).max(120),
+})).min(1);
+
+export async function bootstrapConfiguredUsers(c: Context): Promise<void> {
+  const raw = c.env.BOOTSTRAP_USERS;
+  if (raw === undefined) {
+    if (c.env.BOOTSTRAP_ADMIN === "true") await bootstrapAdmin(c);
+    if (c.env.BOOTSTRAP_ADMINS?.trim()) {
+      for (const message of await bootstrapAdmins(c, c.env.BOOTSTRAP_ADMINS)) {
+        if (message.endsWith("created")) console.log("Bootstrap admin", message);
+      }
+    }
+    return;
+  }
+
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    throw new Error("BOOTSTRAP_USERS must be a JSON array");
+  }
+  const parsed = bootstrapUsersSchema.safeParse(data);
+  if (!parsed.success) {
+    throw new Error("BOOTSTRAP_USERS must contain {role, email, password, fullName} entries with role admin, teacher, or student");
+  }
+  const emails = new Set<string>(), passwords = new Set<string>();
+  const accounts = parsed.data.map(({ email, password, ...user }, index) => {
+    const address = normEmail(email);
+    const label = `BOOTSTRAP_USERS entry ${index + 1}`;
+    if (emails.has(address)) throw new Error(`${label}: email must be unique`);
+    const issue = passwordPolicy(password);
+    if (issue) throw new Error(`${label}: ${issue}`);
+    if (passwords.has(password)) throw new Error(`${label}: use a unique temporary password`);
+    emails.add(address);
+    passwords.add(password);
+    return { ...user, email: address, password };
+  });
+
+  let created = 0;
+  for (const { role, email, fullName, password } of accounts) {
+    const userId = id(), now = timeString(c), accountRole = role === "teacher" ? "setter" : role;
+    const inserted = await c.db.guarded(
+      stmt(`INSERT INTO users(id, email, full_name, password, role, status, must_change_password,
+        email_verified_at, created_at, updated_at)
+        SELECT ?, ?, ?, ?, ?, 'pending', 1, ?, ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM users WHERE email = ?)`,
+      userId, email, fullName, password, accountRole, now, now, now, email),
+      auditAs(c, userId, accountRole, "users.bootstrap_user", "user", userId, { email }, false),
+    );
+    if (inserted) created++;
+  }
+  const admin = await existingAdmin(c);
+  if (admin) await ensureBuiltInTemplates(c, str(admin, "id"));
+  if (created) console.log(`Bootstrapped ${created} configured account(s)`);
 }
 
 export async function seedUsers(c: Context, data: unknown): Promise<string[]> {
@@ -717,30 +771,16 @@ export async function seedUsers(c: Context, data: unknown): Promise<string[]> {
       messages.push(`${email}: no password in seed file`);
       continue;
     }
-    const [hash, scheme] = await hashPassword(c.env, password), now = timeString(c);
-    await c.db.exec(`INSERT INTO users(id, email, full_name, password_hash, password_scheme, role, status, roll_number,
-      must_change_password, email_verified_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    id(), email, user.fullName || email.split("@")[0] || "", hash, scheme, role,
+    const now = timeString(c);
+    await c.db.exec(`INSERT INTO users(id, email, full_name, password, role, status, roll_number,
+      must_change_password, email_verified_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    id(), email, user.fullName || email.split("@")[0] || "", password, role,
     mustChange ? "pending" : "active", optional(user.rollNumber), mustChange, now, now, now);
     messages.push(`${email}: created (${role})`);
   }
   const admin = await existingAdmin(c);
-  if (admin) await ensureDefaultTemplate(c, str(admin, "id"));
+  if (admin) await ensureBuiltInTemplates(c, str(admin, "id"));
   return messages;
-}
-
-export async function migratePasswords(c: Context): Promise<number> {
-  if (!hashingEnabled(c.env)) throw conflict("PASSWORD_HASHING_ENABLED is false; enable it first");
-  const rows = await c.db.query("SELECT id, password_hash FROM users WHERE password_scheme = 'plain'");
-  let count = 0;
-  for (const row of rows) {
-    const old = str(row, "password_hash");
-    const [hash, scheme] = await hashPassword(c.env, old.startsWith("plain$") ? old.slice(6) : old);
-    count += await c.db.exec(`UPDATE users SET password_hash = ?, password_scheme = ?
-      WHERE id = ? AND password_scheme = 'plain' AND password_hash = ?`, hash, scheme, str(row, "id"), old);
-  }
-  await c.db.batch(auditAs(c, "", "system", "settings.passwords_migrated", "users", "", { count }, false));
-  return count;
 }
 
 export function registerIdentity(router: Router): void {

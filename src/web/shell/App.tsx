@@ -59,7 +59,7 @@ const routes: Route[] = [
   { path: "/reset-password", kind: "public", render: () => <pages.Reset /> },
   { path: "/accept-invite", kind: "public", render: () => <pages.Invite /> },
   { path: "/join", kind: "public", render: () => <pages.Join /> },
-  { path: "/join/:code", kind: "public", render: (p) => <pages.Join code={p.code} /> },
+  { path: "/join/:code", kind: "public", render: (p) => <pages.Join key={p.code} code={p.code} /> },
   { path: "/test/:attemptId", kind: "player", render: (p) => <pages.Player key={p.attemptId} attemptId={p.attemptId} /> },
   { path: "/change-password", kind: "bare", render: () => <pages.ChangePassword /> },
   { path: "/account", kind: "app", render: () => <pages.Account /> },

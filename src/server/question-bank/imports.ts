@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { clampLimit, conflict, id, invalid, isUniqueViolation, json, notFound, num, stmt, str } from "../core.ts";
 import type { Context, Router, Row } from "../core.ts";
@@ -77,8 +78,7 @@ async function loadBatch(c: Context, bid: string): Promise<Row> {
 }
 
 const createSchema = z.object({ fileName: text, fileSha256: text, totalRows: integer });
-async function createImport(c: Context): Promise<{ batch: ImportBatchView; previousImports: ImportBatchView[] }> {
-  const input = decode(createSchema, await c.body());
+async function createImport(c: Context, input: z.output<typeof createSchema>): Promise<{ batch: ImportBatchView; previousImports: ImportBatchView[] }> {
   if (!trimSpace(input.fileName) || utf8Length(input.fileSha256) !== 64) throw invalid("fileSha256", "File name and SHA-256 are required");
   if (input.totalRows < 0 || input.totalRows > MAX_ROWS) throw invalid("totalRows", "At most 5,000 rows per file");
   const sha = lower(input.fileSha256);
@@ -148,8 +148,8 @@ async function existingByHash(c: Context, items: Validated[]): Promise<Map<strin
   return result;
 }
 
-async function validateImportChunk(c: Context): Promise<ImportRowResult[]> {
-  const bid = c.param("id"), chunk = await readChunk(c), b = await loadBatch(c, bid);
+async function validateImportChunk(c: Context, bid: string, chunk: ImportChunk): Promise<ImportRowResult[]> {
+  const b = await loadBatch(c, bid);
   if (str(b, "status") !== "validated") throw importClosed();
   const report = reportOf(b);
   if (report.length + chunk.mcq.length + chunk.descriptive.length > MAX_ROWS) throw invalid("rows", "At most 5,000 rows per file");
@@ -198,8 +198,8 @@ async function validateImportChunk(c: Context): Promise<ImportRowResult[]> {
   return results;
 }
 
-async function commitImportChunk(c: Context): Promise<ImportBatchView> {
-  const bid = c.param("id"), chunk = await readChunk(c), b = await loadBatch(c, bid);
+async function commitImportChunk(c: Context, bid: string, chunk: ImportChunk): Promise<ImportBatchView> {
+  const b = await loadBatch(c, bid);
   if (str(b, "status") !== "validated") throw importClosed();
   const report = reportOf(b);
   const index = new Map(report.map((r) => [keyOf(r), r]));
@@ -238,6 +238,24 @@ async function commitImportChunk(c: Context): Promise<ImportBatchView> {
   return view(await loadBatch(c, bid), false);
 }
 
+export async function importSampleBank(c: Context, fileName: string, raw: string): Promise<ImportBatchView> {
+  if (c.env.APP_ENV !== "local" && c.env.APP_ENV !== "test") throw new Error("Sample questions are for local testing only");
+  const { mcq, descriptive } = decode(z.strictObject({ mcq: z.array(mcqSchema), descriptive: z.array(descSchema) }), JSON.parse(raw));
+  const groups = [
+    ...Array.from(chunks(mcq, CHUNK_ROWS), (mcq) => ({ mcq, descriptive: [], final: false })),
+    ...Array.from(chunks(descriptive, CHUNK_ROWS), (descriptive) => ({ mcq: [], descriptive, final: false })),
+  ];
+  const { batch } = await createImport(c, {
+    fileName, fileSha256: createHash("sha256").update(raw).digest("hex"), totalRows: mcq.length + descriptive.length,
+  });
+  for (const group of groups) {
+    const invalidRow = (await validateImportChunk(c, batch.id, group)).find((row) => row.status === "invalid");
+    if (invalidRow) throw new Error(`${fileName}: invalid ${invalidRow.sheet} row ${invalidRow.row}: ${JSON.stringify(invalidRow.errors)}`);
+  }
+  for (const group of groups) await commitImportChunk(c, batch.id, group);
+  return commitImportChunk(c, batch.id, { mcq: [], descriptive: [], final: true });
+}
+
 async function listImports(c: Context) {
   const limit = clampLimit(readInt(trimSpace(c.q("limit")))), offset = readInt(trimSpace(c.q("cursor")));
   const rows = await c.db.query(`${importSelect} WHERE b.deleted_at IS NULL ORDER BY b.created_at DESC LIMIT ? OFFSET ?`, limit + 1, offset);
@@ -262,9 +280,9 @@ async function undoImport(c: Context): Promise<{ deleted: number; keptBecauseUse
 
 export function registerImports(router: Router): void {
   router.route("GET", IMPORTS, "staff", listImports);
-  router.route("POST", IMPORTS, "staff", createImport);
+  router.route("POST", IMPORTS, "staff", async (c) => createImport(c, decode(createSchema, await c.body())));
   router.route("GET", `${IMPORTS}/:id`, "staff", async (c) => view(await loadBatch(c, c.param("id")), true));
-  router.route("POST", `${IMPORTS}/:id/rows`, "staff", validateImportChunk);
-  router.route("POST", `${IMPORTS}/:id/commit`, "staff", commitImportChunk);
+  router.route("POST", `${IMPORTS}/:id/rows`, "staff", async (c) => validateImportChunk(c, c.param("id"), await readChunk(c)));
+  router.route("POST", `${IMPORTS}/:id/commit`, "staff", async (c) => commitImportChunk(c, c.param("id"), await readChunk(c)));
   router.route("POST", `${IMPORTS}/:id/undo`, "staff", undoImport);
 }

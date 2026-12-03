@@ -7,8 +7,9 @@ const senderSchema = z.object({
   // SMTP login when it differs from the From address (e.g. Brevo, SendGrid "apikey", Resend "resend").
   username: z.string().min(1).optional(),
   appPassword: z.string().min(1),
-  displayName: z.string().default("Question Paper Platform"),
+  displayName: z.string().trim().min(1),
 });
+const localSenderSchema = senderSchema.extend({ displayName: senderSchema.shape.displayName.default("Question Paper Platform") });
 export type Sender = z.output<typeof senderSchema>;
 export interface Message {
   from: string;
@@ -43,9 +44,9 @@ export function createMail(db: Store, env: Env, now: () => Date, smtp: Transport
   let senders: Sender[] = [];
   if (env.MAIL_SENDERS?.trim()) {
     try {
-      senders = z.array(senderSchema).parse(JSON.parse(env.MAIL_SENDERS));
+      senders = z.array(env.APP_ENV === "production" ? senderSchema : localSenderSchema).parse(JSON.parse(env.MAIL_SENDERS));
     } catch {
-      throw new Error("MAIL_SENDERS must be a JSON list of senders with an email, optional username and SMTP/app password");
+      throw new Error("MAIL_SENDERS must be a JSON array with email, appPassword, displayName (required in production), and optional username");
     }
   }
   if (!mock && senders.length === 0) throw new Error("MAIL_MODE=smtp requires one or more MAIL_SENDERS");
@@ -54,6 +55,7 @@ export function createMail(db: Store, env: Env, now: () => Date, smtp: Transport
     const email = "mock-sender@localhost";
     credentials.set(email, { email, appPassword: "", displayName: "Question Paper Platform (mock)" });
   }
+  const configuredEmails = JSON.stringify([...credentials.keys()]);
   const mailbox: Message[] = [];
 
   function enqueue(to: string, template: string, payload: Record<string, string>, messageId: string) {
@@ -76,8 +78,9 @@ export function createMail(db: Store, env: Env, now: () => Date, smtp: Transport
       sent_day = ?, last_used_at = ?, updated_at = ?
       WHERE id = (SELECT id FROM mail_senders WHERE enabled = 1 AND (cooldown_until IS NULL OR cooldown_until <= ?)
         AND (sent_day IS NULL OR sent_day <> ? OR sent_count < daily_limit)
+        AND (? OR email IN (SELECT value FROM json_each(?)))
         ORDER BY COALESCE(last_used_at, ''), email LIMIT 1) RETURNING id, email, display_name`,
-    day, day, timestamp, timestamp, timestamp, day);
+    day, day, timestamp, timestamp, timestamp, day, mock, configuredEmails);
     if (!sender) {
       await db.exec("UPDATE mail_outbox SET last_error = 'no sender available' WHERE id = ?", messageId);
       return false;
@@ -85,13 +88,7 @@ export function createMail(db: Store, env: Env, now: () => Date, smtp: Transport
     const senderId = str(sender, "id");
     const email = str(sender, "email");
     const credential = credentials.get(email);
-    if (!credential && !mock) {
-      await db.batch(
-        stmt(`UPDATE mail_senders SET enabled = 0, last_error = 'no credential in MAIL_SENDERS', updated_at = ? WHERE id = ?`, timestamp, senderId),
-        stmt(`UPDATE mail_outbox SET next_attempt_at = ?, last_error = 'no credential in MAIL_SENDERS' WHERE id = ?`, minutes(1), messageId),
-      );
-      return false;
-    }
+    if (!credential && !mock) throw new Error("Selected SMTP sender is missing from MAIL_SENDERS");
     const [subject, body] = render(str(row, "template"), json<Record<string, string>>(row, "payload_json", {}), env.PUBLIC_ORIGIN ?? "");
     const message = { from: email, fromName: str(sender, "display_name"), to: str(row, "to_email"), subject, body, sentAt: timestamp };
     try {

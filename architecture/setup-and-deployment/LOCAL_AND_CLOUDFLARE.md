@@ -1,19 +1,11 @@
-# Local and Cloudflare deployment
+# Local and Cloudflare setup
 
-One Next.js project deploys with a shared TypeScript API. Local Node uses `node:sqlite` and disk for logos. Cloudflare serves Next.js through OpenNext and runs the API with the `DB` D1 and `FILES` R2 bindings. Both run the SQL in `db/migrations`; D1 is not a filesystem SQLite file.
+The repository is one Next.js application with a shared `/api/v1` backend. Run it locally with SQLite and disk storage, or build it with OpenNext to run as one Cloudflare Worker with D1 and R2. The two local modes use separate data stores.
 
-## Package a source ZIP
+## Prerequisites
 
-From the repository root in PowerShell, archive the source and build inputs by name. This works even if the latest source changes have not been committed:
-
-```powershell
-tar.exe -a -cf ..\question-paper-platform-source.zip .github architecture data db public src tests .dev.vars.example .gitignore README.md package.json pnpm-lock.yaml tsconfig.json tsconfig.server.json next.config.ts open-next.config.ts cloudflare-worker.ts wrangler.json
-tar.exe -tf ..\question-paper-platform-source.zip
-```
-
-Inspect the file list before sharing. Do not include `.git`, `.dev.vars`, `.env*`, `config/seed.local.json`, `.data`, database backups, signing keys, `node_modules`, `.next`, `.open-next`, or `.wrangler`. The example vars file contains public demo credentials only. Never place private files inside the listed source folders.
-
-Extract into a new folder. For Cloudflare builds on Windows, use WSL and extract to its Linux filesystem (for example, under `~`, not `/mnt/c`). Run `pnpm install --frozen-lockfile` inside the extracted folder with Node.js 22.18+ and pnpm 10. Do not run `pnpm setup:local` to initialize Cloudflare; Wrangler applies the migrations directly to the configured D1 database. The source ZIP is not an uploadable static site.
+- Use **Node.js 26 LTS**, pinned in [`.nvmrc`](../../.nvmrc), and **pnpm 12**, pinned in [`package.json`](../../package.json). Run commands from the repository root.
+- Native Windows works for the regular Node.js server. For OpenNext builds, use Linux, macOS, or WSL with the checkout on the Linux filesystem (for example under `~`, not `/mnt/c`). Native Windows can fail when OpenNext creates symlinks.
 
 ## Node.js with SQLite
 
@@ -23,80 +15,59 @@ pnpm setup:local
 pnpm dev
 ```
 
-Use Node.js 22.18+ and pnpm 10. The development server serves Next.js and the API on port 3000. The default database is `.data/local.db`; the root `.dev.vars` is git-ignored. If the root vars file is absent, existing `apps/api/.dev.vars` or `apps/api/.data/local.db` are recognized and their relative paths retain their old base. Process environment values take precedence. `pnpm build` followed by `pnpm start` serves the production build and API on port 8787 by default. Update any explicit development `PUBLIC_ORIGIN` still pointing at the old port 5173. Set `PUBLIC_ORIGIN` explicitly when using a reverse proxy or other public hostname.
+Use `pnpm setup:local --sample-data` instead to import the [English](../../tests/fixtures/sample_bank.json) and [Kannada](../../tests/fixtures/sample_bank_kn.json) sample questions into local SQLite. Re-running the command skips matching questions. The flag is not available for Cloudflare deployments.
 
-| Command (from the root) | Purpose |
+Open <http://localhost:3000>. Setup applies the migrations, creates `.dev.vars` and a local signing key if needed, and creates missing demo users. Use the admin email and password from your `.dev.vars` and the teacher/student credentials from `config/seed.local.json`. These are local-only credentials; the initial admin must change their password at first sign-in. Running setup again does not reset existing users. Restart the dev server after changing server-side API code.
+
+The defaults are `.data/local.db` for SQLite and `.data/files` for logo storage. Environment variables override the vars file. The [schema 9 baseline](../../db/migrations/0001_initial_schema_v9.sql) creates the tables and default settings in one migration. It requires a fresh database. If you have an older SQLite database, including one under `apps/api`, back it up and use a clean checkout or configure a new database path before running setup. Do not point setup at the old database. Passwords are stored as plaintext; keep the database and backups private.
+
+Local mock email does not leave the machine. Open `/api/v1/dev/mailbox` for verification and reset messages and `/api/v1/health` for service health. To exercise the question bank without external samples, use the committed [workbook template](../../public/templates/question_bank_template.xlsx) to enter test questions, then import them, generate a paper, and open a test session.
+
+### Validate and run a production build locally
+
+```sh
+pnpm test
+pnpm typecheck
+pnpm build
+pnpm start
+```
+
+Open <http://localhost:8787>. This still uses local SQLite unless you configured a different SQLite file. Set `PUBLIC_ORIGIN` explicitly only when links must use a different host, such as a reverse proxy. The optional [Playwright walkthrough](../../tests/e2e/walkthrough.py) changes the admin password and writes test records; use it only with a disposable local installation.
+
+### Local maintenance
+
+| Command | Purpose |
 |---|---|
-| `pnpm db:migrate` | Apply pending migrations to the configured SQLite database |
-| `pnpm cli doctor` | Print API and database health |
-| `pnpm cli bootstrap-admin` | Create the first administrator from configured credentials |
-| `pnpm cli seed` | Create missing users from `config/seed.local.json` (local/test only) |
-| `pnpm cli keys generate --write .dev.vars` | Rotate the local key, retaining the previous key for verification |
-| `pnpm cli keys generate --out jwt.key` | Write a new key to a private file; existing files are not overwritten |
-| `pnpm cli passwords migrate` | Hash remaining plain passwords in the local database; enable hashing first |
-| `pnpm cli mail test --to test@example.test` | Test the configured local mail transport |
-| `pnpm cli jobs sweep` / `pnpm cli jobs daily` | Run a maintenance job immediately |
-| `pnpm cli backup --out backup.db` | Take a consistent SQLite snapshot, including committed WAL data |
-
-CLI paths are relative to the repository root. Back up the logo directory separately; database backups do not include logo objects.
+| `pnpm db:migrate` | Apply pending migrations to the configured SQLite database. |
+| `pnpm cli doctor` | Print API and database health. |
+| `pnpm cli backup --out backup.db` | Write a consistent SQLite snapshot to a new file. Back up the configured logo directory separately. |
+| `pnpm cli keys generate --write .dev.vars` | Rotate the root local signing key and retain the previous key. Use the actual vars path for legacy setups. |
+| `pnpm cli mail test --to test@example.test` | Check the configured local mail transport. Log mode does not deliver email. |
 
 ## Local Worker and D1
 
 ```sh
+pnpm install --frozen-lockfile
 pnpm cloudflare:build
-pnpm exec wrangler d1 migrations apply DB --local
+pnpm exec wrangler d1 migrations apply DB --env dev --local --config wrangler.json
 pnpm cloudflare:dev
 ```
 
-Open <http://localhost:8788> and check `/api/v1/health`. Wrangler uses separate local D1/R2 state under `.wrangler`, not the Node database. `pnpm cloudflare:dev` uses mock mail and does not connect to remote bindings. To try the first-login flow in this disposable D1 instance, add `BOOTSTRAP_ADMIN=true` plus an `ADMIN_EMAIL` and temporary `ADMIN_DEFAULT_PASSWORD` to a private local Wrangler vars file; remove the bootstrap flag after use.
+Open <http://localhost:8788> and check `/api/v1/health`. Both commands use `env.dev` in [`wrangler.json`](../../wrangler.json) but run locally: no remote D1 or R2 resources are touched. The local Worker uses `.wrangler` state and mock mail and reports `environment: "local"`. If the local state is from an older baseline, stop Wrangler and move it aside before applying migrations.
 
-OpenNext writes `.open-next/`; build it again after changing the Next.js app. OpenNext recommends Linux, macOS, or WSL for its build; the regular Next.js development server also works on native Windows.
+For a disposable local Worker admin, set `BOOTSTRAP_ADMINS` in the private root `.dev.vars` using the JSON shape in the [release guide](CLOUDFLARE_RELEASE_GUIDE.md#configure-runtime-secrets-and-account-security). Visit the API to initialize the Worker, change the temporary password after signing in, then remove the bootstrap value. Rebuild `.open-next` after changing the Next.js app.
+
+## Package a source ZIP
+
+From the repository root in PowerShell, create a source-only archive outside the checkout. This includes working-tree changes and excludes local state:
+
+```powershell
+tar.exe -a -cf ..\question-paper-platform-source.zip .github\workflows architecture db public src tests .nvmrc .dev.vars.example .prod.vars.example .gitignore README.md package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json tsconfig.server.json next.config.ts open-next.config.ts cloudflare-worker.ts wrangler.json wrangler.preview-migrations.jsonc
+tar.exe -tf ..\question-paper-platform-source.zip
+```
+
+Review the archive listing before sharing it. Do not package `.dev.vars`, `.prod.vars`, `.env` files, signing keys, credentials, generated seed files, databases, `.git`, dependencies, or build output. Ignore rules do not filter ordinary archive commands: make sure the listed directories do not contain private files. Extract into a fresh directory, select the pinned Node version, and install with `pnpm install --frozen-lockfile`. This ZIP is source code, not a prebuilt Worker or a Pages upload.
 
 ## Cloudflare without a custom domain
 
-> **Recommended path:** deploy with no terminal, using the Cloudflare dashboard (secrets) and Workers Builds (GitHub). See [CLOUDFLARE_RELEASE_GUIDE.md](CLOUDFLARE_RELEASE_GUIDE.md). The steps below are the manual CLI alternative. Every secret in them can instead be added in **Workers & Pages → `qp-platform` → Settings → Variables and Secrets → Add → Type: Secret**.
-
-1. Authenticate Wrangler (`pnpm exec wrangler login`) or set `CLOUDFLARE_ACCOUNT_ID` and a suitably scoped `CLOUDFLARE_API_TOKEN` in the environment. Check the target account with `pnpm exec wrangler whoami` and enable its `workers.dev` subdomain in Cloudflare.
-2. Create dedicated resources for the target if they do not already exist:
-
-   ```sh
-   pnpm exec wrangler d1 create qp-workers-dev
-   pnpm exec wrangler r2 bucket create qp-files-workers-dev
-   ```
-
-   In root `wrangler.json`, set `env.workers-dev.d1_databases[0].database_id` to the returned UUID, confirm the R2 bucket name, and replace `env.workers-dev.vars.PUBLIC_ORIGIN` with the exact `https://qp-platform.<account-subdomain>.workers.dev` URL, without a trailing slash. Keep `DB`, `FILES`, and `ASSETS` binding names unchanged. The all-zero database ID and placeholder host are not deployable.
-
-   ```sh
-   node src/server/deploy.ts --env workers-dev --check-only
-   pnpm cloudflare:deploy --env workers-dev --dry-run
-   ```
-
-   The first command checks the local profile; the second builds the bundle without deploying it, uploading secrets, or applying remote migrations.
-3. Generate an Ed25519 JWT key using `pnpm cli keys generate --out <private-file>`. Set `JWT_PRIVATE_KEY_CURRENT` and `MAIL_SENDERS` as Worker secrets. Use the existing keys when migrating an existing environment. `MAIL_SENDERS` is a JSON string containing a list of objects with `email` (From address), optional `username` (SMTP login, defaults to `email`), `appPassword` (Gmail App Password or the provider's SMTP password/API key), and optional `displayName`. Configure SMTP over implicit TLS (port 465) with `SMTP_HOST` set to your provider (Gmail, Brevo, Zoho, SendGrid, Resend); the app does not ship a sender account. See [CLOUDFLARE_RELEASE_GUIDE.md](CLOUDFLARE_RELEASE_GUIDE.md#33-mail-choose-one-smtp-option) for provider values. If using Turnstile, set both `TURNSTILE_SITE_KEY` (var) and `TURNSTILE_SECRET` (secret).
-
-   ```sh
-   pnpm exec wrangler secret put JWT_PRIVATE_KEY_CURRENT --env workers-dev
-   pnpm exec wrangler secret put MAIL_SENDERS --env workers-dev
-   ```
-
-   On the first secret upload, Wrangler may prompt to create the Worker if it does not exist. Confirm only if the Worker and account are correct. Supply values through the prompt or stdin, not on the command line. Remove temporary key files after provisioning them. Do not copy secrets into `wrangler.json` or include them in the ZIP.
-4. For a new D1 database only, create admins with a `BOOTSTRAP_ADMINS` Worker secret. This is a JSON list of `{email, password, fullName?, mustChangePassword?}`; see [CLOUDFLARE_RELEASE_GUIDE.md](CLOUDFLARE_RELEASE_GUIDE.md) section 3.2.1. Alternatively, enable the single-admin bootstrap with `"BOOTSTRAP_ADMIN": "true"` in the profile's `vars` or as a `BOOTSTRAP_ADMIN` Worker secret, plus `ADMIN_EMAIL` and an `ADMIN_DEFAULT_PASSWORD` secret. Do not reuse the example credentials. Neither method changes existing accounts.
-5. For an existing installation, take a recovery copy before applying migrations. Deploy once you have reviewed the target and configured its secrets:
-
-   ```sh
-   pnpm cloudflare:deploy --env workers-dev
-   ```
-
-6. Verify `/` and `/api/v1/health` on the configured hostname. Health should report `"status":"ok"`, `"database":"ok"`, and `schemaVersion` at or above `minSchemaVersion`. Sign in, change the bootstrap password, then remove the bootstrap flag (var or secret) and delete the `ADMIN_DEFAULT_PASSWORD` secret, in the dashboard or with `pnpm exec wrangler secret delete ADMIN_DEFAULT_PASSWORD --env workers-dev`. Confirm real email delivery and the test workflow with non-production data before opening registration.
-
-## Staging and production with custom domains
-
-Use `--env staging` or `--env production`. Each needs a distinct hostname, D1 database, R2 bucket, and secrets. Set the profile's `PUBLIC_ORIGIN` and add a single `routes` entry such as `{"pattern":"staging.example.com","custom_domain":true}`. Leave `workers_dev` and `preview_urls` disabled. An existing two-Worker installation needs an explicit cutover: remove or remap the old web and `/api/*` routes when assigning the hostname to the unified Worker. Test this in staging before changing production routing.
-
-The `deploy-staging` workflow runs manually. Production runs only on `main` after CI passes when `PRODUCTION_DEPLOY_ENABLED=true`, with a protected GitHub environment. Both workflows require `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` as GitHub environment secrets. Worker application secrets are provisioned in Cloudflare, not via CI source files.
-
-## Backups and rollback
-
-- **Local:** Use `pnpm cli backup --out <new-file>` and copy the configured logo directory. To restore, stop the server, keep the current database for recovery, and point `DATABASE_URL=file:<path>` at the restored copy.
-- **Cloudflare:** Use D1 Time Travel or `wrangler d1 export` for the target's database and back up R2 separately. Test the restore. Use `wrangler rollback --env <profile> --config wrangler.json` only if the previous Worker supports the current schema. A Worker rollback does not reverse database migrations.
-- **Legacy data:** Preserve migrations 0001–0008, JWT rotation keys and R2 objects. Migrations 0003 and 0004 remove the retired practice tables and reclassify Manager accounts. If an existing deployment still has plain passwords, verify rehashing and plan a bulk migration in a protected environment before accepting real traffic. The local password command does not write to remote D1.
+Use the [Cloudflare release guide](CLOUDFLARE_RELEASE_GUIDE.md) ([standalone HTML](CLOUDFLARE_RELEASE_GUIDE.html)) to verify account resources, configure secrets, and deploy from Wrangler or Workers Builds. `dev` publishes branch previews using dev credentials and storage; `production` publishes the live `workers.dev` Worker. Do **not** run local setup against Cloudflare: remote D1 migrations run through the deploy script and admins are provisioned with Worker secrets.

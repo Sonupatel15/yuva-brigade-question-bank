@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Badge, Button, Check, Difficulty, Field, FormError, PageHead, Pagination, Segmented, SelectField, TextField, useUi } from "../../components/ui";
+import { answerLinesError, maxPaperFooterLength, startingAnswerLines, validAnswerLines } from "../../../shared/paper-layout";
+import { Badge, Button, Check, Difficulty, Field, FormError, HelpTip, PageHead, Pagination, Segmented, SelectField, TextField, useUi } from "../../components/ui";
 import { ApiError, errorMessage, get, post } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
 import { difficultyLabel, fmtMarks } from "../../lib/format";
@@ -9,6 +10,8 @@ import { useTaxonomy } from "../../lib/taxonomy";
 import type { Availability, Paper, PaperDetails, Question, Template } from "../../lib/types";
 import { QuestionPicker } from "../questions/QuestionPicker";
 import { FilterChecks, LanguageFilter } from "../questions/filters";
+import { ShareAfterSave } from "../admin/Sharing";
+import { AnswerLineFields } from "./AnswerLineFields";
 
 const DEFAULT_TABLE: Record<string, number[]> = {
   "1": [50, 30, 15, 5, 0], "2": [30, 35, 20, 10, 5], "3": [10, 20, 40, 20, 10], "4": [5, 10, 20, 35, 30], "5": [0, 5, 15, 30, 50],
@@ -45,28 +48,42 @@ interface Config {
   level: number;
   custom: { mcq: Record<string, number>; descriptive: Record<string, number> };
   filters: Filters;
-  marksOverride: { mcq: number; descriptive: number };
+  marksOverride: { mcq: string; descriptive: string };
   useMarksOverride: boolean;
+  useNegativeMarking: boolean;
+  negativeMarkMode: "absolute" | "percentage" | "question";
   negativeMarkOverride: string;
+  includeAnswerLines: boolean;
+  answerLines: string;
   sets: number;
+  shuffleQuestions: boolean;
   shuffleOptions: boolean;
   order: "difficulty" | "random" | "as_picked";
   templateId: string;
   details: PaperDetails;
 }
 
+type Blueprint = { id: string; name: string; config: Partial<Omit<Config, "marksOverride">> & {
+  marksOverride?: { mcq: string | number; descriptive: string | number };
+} };
+
 const initial: Config = {
   selectionMode: "auto",
   mcqCount: 20,
-  descriptiveCount: 3,
+  descriptiveCount: 0,
   difficultyMode: "level",
   level: 3,
   custom: { mcq: { "1": 0, "2": 0, "3": 0, "4": 0, "5": 0 }, descriptive: { "1": 0, "2": 0, "3": 0, "4": 0, "5": 0 } },
   filters: { languages: [], includeSubjectIds: [], excludeSubjectIds: [], includeTopicIds: [], excludeTopicIds: [], includeTagIds: [], excludeTagIds: [], includeUntagged: true },
-  marksOverride: { mcq: 1, descriptive: 5 },
+  marksOverride: { mcq: "1", descriptive: "5" },
   useMarksOverride: false,
-  negativeMarkOverride: "",
+  useNegativeMarking: false,
+  negativeMarkMode: "absolute",
+  negativeMarkOverride: "0",
+  includeAnswerLines: false,
+  answerLines: String(startingAnswerLines),
   sets: 1,
+  shuffleQuestions: true,
   shuffleOptions: true,
   order: "difficulty",
   templateId: "",
@@ -74,6 +91,8 @@ const initial: Config = {
 };
 
 const STEPS = ["Details", "Composition", "Scope", "Selection", "Review"] as const;
+const validAmount = (value: number, max: number): boolean =>
+  Number.isFinite(value) && value >= 0 && value <= max && Math.abs(value * 100 - Math.round(value * 100)) < 1e-8;
 
 function MultiPick({ label, items, value, onChange }: { label: string; items: Array<{ id: string; name: string; context?: string }>; value: string[]; onChange: (v: string[]) => void }): JSX.Element {
   return (
@@ -84,7 +103,7 @@ function MultiPick({ label, items, value, onChange }: { label: string; items: Ar
 
 /** Five-step paper wizard: details, composition, scope, selection, review (Appendix C.3). */
 export function PaperWizard(): JSX.Element {
-  const [shareAfterSave, setShareAfterSave] = useState(false);
+  const [shareAfterSave, setShareAfterSave] = useState(true);
   const { config: pub } = useAuth();
   const tax = useTaxonomy();
   const [step, setStep] = useState(0);
@@ -95,7 +114,7 @@ export function PaperWizard(): JSX.Element {
   const [pinned, setPinned] = useState<Map<string, Question>>(new Map());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [blueprints, setBlueprints] = useState<Array<{ id: string; name: string; config: Config }>>([]);
+  const [blueprints, setBlueprints] = useState<Blueprint[]>([]);
   const { toast } = useUi();
   const table = pub?.difficultyTable ?? DEFAULT_TABLE;
 
@@ -104,7 +123,7 @@ export function PaperWizard(): JSX.Element {
       setTemplates(t);
       setC((cur) => ({ ...cur, templateId: cur.templateId || t.find((x) => x.isPersonalDefault)?.id || t.find((x) => x.isDefault)?.id || t[0]?.id || "" }));
     }).catch((e: unknown) => toast(errorMessage(e), { tone: "error" }));
-    get<Array<{ id: string; name: string; config: Config }>>("/blueprints").then(setBlueprints).catch((e: unknown) => toast(errorMessage(e), { tone: "error" }));
+    get<Blueprint[]>("/blueprints").then(setBlueprints).catch((e: unknown) => toast(errorMessage(e), { tone: "error" }));
     const fromPaper = new URLSearchParams(window.location.search).get("questions");
     if (fromPaper) setC((cur) => ({ ...cur, selectionMode: "manual" }));
   }, [toast]);
@@ -134,8 +153,27 @@ export function PaperWizard(): JSX.Element {
     c.difficultyMode === "custom" ? [1, 2, 3, 4, 5].map((d) => c.custom[kind][String(d)] ?? 0) : distribute(count, table[String(c.level)] ?? DEFAULT_TABLE["3"]);
   const tMCQ = targets(c.mcqCount, "mcq");
   const tDesc = targets(c.descriptiveCount, "descriptive");
-  const mcqMarks = c.useMarksOverride ? c.marksOverride.mcq : 0;
-  const descMarks = c.useMarksOverride ? c.marksOverride.descriptive : 0;
+  const mcqMarks = c.useMarksOverride ? Number(c.marksOverride.mcq) : 0;
+  const descMarks = c.useMarksOverride ? Number(c.marksOverride.descriptive) : 0;
+  const mcqCount = c.selectionMode === "manual" ? pinnedMCQ.length : c.mcqCount;
+  const knownMinMarks = mcqMarks > 0 && mcqCount > 0 ? mcqMarks
+    : c.selectionMode !== "auto" && pinnedMCQ.length > 0 ? Math.min(...pinnedMCQ.map((q) => q.marks)) : undefined;
+  const deductionAmount = Number(c.negativeMarkOverride);
+  const hasDeductionOverride = c.useNegativeMarking && c.negativeMarkMode !== "question";
+  const marksError = "Enter marks from 0 to 1,000 with at most two decimal places.";
+  const invalidMCQMarks = c.useMarksOverride && (!c.marksOverride.mcq.trim() || !validAmount(mcqMarks, 1000));
+  const invalidDescMarks = c.useMarksOverride && (!c.marksOverride.descriptive.trim() || !validAmount(descMarks, 1000));
+  const deductionError = !hasDeductionOverride ? undefined
+    : !c.negativeMarkOverride.trim() || !validAmount(deductionAmount, 100) ? "Enter a value from 0 to 100 with at most two decimal places."
+      : c.negativeMarkMode === "absolute" && knownMinMarks !== undefined && deductionAmount > knownMinMarks
+        ? `The deduction cannot exceed ${fmtMarks(knownMinMarks)} marks, the lowest known marks per MCQ.` : undefined;
+  const markingError = invalidMCQMarks || invalidDescMarks ? marksError : deductionError;
+  const lineError = c.includeAnswerLines && !validAnswerLines(c.answerLines) ? answerLinesError : undefined;
+  const deductionSummary = !c.useNegativeMarking ? "Off (0 marks)"
+    : c.negativeMarkMode === "question" ? "Use the question bank’s deductions"
+      : c.negativeMarkMode === "percentage" ? `${fmtMarks(deductionAmount)}% of each MCQ’s marks`
+        : `${fmtMarks(deductionAmount)} ${deductionAmount === 1 ? "mark" : "marks"} per wrong MCQ`;
+  const deductionAtFixedMarks = Math.round(Math.round(mcqMarks * 100) * Math.round(deductionAmount * 100) / 10000) / 100;
   const totalMarksEstimate = c.selectionMode === "manual"
     ? pinnedList.reduce((s, q) => s + ((q.type === "descriptive" ? descMarks : mcqMarks) || q.marks), 0)
     : (c.mcqCount === 0 || mcqMarks > 0) && (c.descriptiveCount === 0 || descMarks > 0)
@@ -164,14 +202,17 @@ export function PaperWizard(): JSX.Element {
     pinnedQuestionIds: c.selectionMode === "auto" ? [] : Array.from(pinned.keys()),
     mcqCount: c.selectionMode === "manual" ? pinnedMCQ.length : c.mcqCount,
     descriptiveCount: c.selectionMode === "manual" ? pinnedDesc.length : c.descriptiveCount,
+    answerLines: c.includeAnswerLines ? Number(c.answerLines) : 0,
     difficultyMode: c.difficultyMode,
     level: c.level,
     custom: c.custom,
     filters: c.filters,
-    marksOverride: c.useMarksOverride ? c.marksOverride : null,
-    negativeMarkOverride: c.negativeMarkOverride === "" ? null : Number(c.negativeMarkOverride),
+    marksOverride: c.useMarksOverride ? { mcq: mcqMarks, descriptive: descMarks } : null,
+    negativeMarkOverride: !c.useNegativeMarking ? 0 : c.negativeMarkMode === "question" ? null : deductionAmount,
+    negativeMarkMode: c.useNegativeMarking && c.negativeMarkMode === "percentage" ? "percentage" : "absolute",
     sets: c.sets,
-    shuffleOptions: c.shuffleOptions,
+    shuffleQuestions: c.sets > 1 && c.shuffleQuestions,
+    shuffleOptions: c.sets > 1 && c.shuffleOptions,
     order: c.selectionMode === "manual" ? "as_picked" : c.order,
     templateId: c.templateId,
     details: { ...c.details, title: c.details.title.trim() },
@@ -190,9 +231,10 @@ export function PaperWizard(): JSX.Element {
     }
   };
   const canNext = (): string => {
-    if (step === 0 && !c.details.title.trim()) return "Enter a title";
+    if ((step === 1 || step >= 3) && markingError) return markingError;
+    if ((step === 1 || step >= 3) && lineError) return lineError;
     if (step === 1 && c.selectionMode !== "manual" && c.mcqCount + c.descriptiveCount === 0) return "At least one count must be above 0";
-    if (step === 1 && c.difficultyMode === "custom") {
+    if (step === 1 && c.selectionMode !== "manual" && c.difficultyMode === "custom") {
       const sm = Object.values(c.custom.mcq).reduce((a, b) => a + b, 0);
       const sd = Object.values(c.custom.descriptive).reduce((a, b) => a + b, 0);
       if (sm !== c.mcqCount || sd !== c.descriptiveCount) return `Custom counts must add up to ${c.mcqCount} MCQs and ${c.descriptiveCount} descriptive questions`;
@@ -237,14 +279,14 @@ export function PaperWizard(): JSX.Element {
         }}>{step === 0 ? "Cancel" : "Back"}</Button>
         <div className="row">
           {canNext() ? <span className="small" style={{ color: "var(--danger)" }}>{canNext()}</span> : null}
-          {step === 4 ? <Check label="Set sharing access after saving" checked={shareAfterSave} onChange={setShareAfterSave} /> : null}
+          {step === 4 ? <ShareAfterSave checked={shareAfterSave} onChange={setShareAfterSave} /> : null}
           {step === 1 && c.selectionMode === "auto" && c.filters === initial.filters ? (
             <Button disabled={!!canNext()} onClick={() => { setQuickReview(true); setStep(4); }}>Review with default scope</Button>
           ) : null}
           {step < 4 ? (
             <Button variant="primary" disabled={!!canNext()} onClick={() => setStep(step + 1)}>Next</Button>
           ) : (
-            <Button variant="primary" busy={busy} onClick={() => void generate()}>Generate paper</Button>
+            <Button variant="primary" busy={busy} disabled={!!markingError || !!lineError} onClick={() => void generate()}>Generate paper</Button>
           )}
         </div>
       </div>
@@ -253,7 +295,7 @@ export function PaperWizard(): JSX.Element {
         <section className="card">
           <h2>Paper details</h2>
           <div className="grid cols-2">
-            <TextField label="Title" value={c.details.title} onChange={(v) => setD({ title: v })} required autoFocus />
+            <TextField label="Title (optional)" value={c.details.title} onChange={(v) => setD({ title: v })} autoFocus />
             <TextField label="Exam name" value={c.details.examName} onChange={(v) => setD({ examName: v })} placeholder="Mid-term examination" />
             <TextField label="Class or course" value={c.details.className} onChange={(v) => setD({ className: v })} />
             <TextField label="Subject" value={c.details.subject} onChange={(v) => setD({ subject: v })} />
@@ -264,11 +306,21 @@ export function PaperWizard(): JSX.Element {
           <div className="grid cols-3">
             <SelectField label="Template" value={c.templateId} onChange={(v) => set({ templateId: v })} options={templates.map((t) => ({ value: t.id, label: t.name + (t.isPersonalDefault ? " (my default)" : t.isDefault ? " (platform default)" : "") }))} />
             <SelectField label="Number of sets" value={String(c.sets)} onChange={(v) => set({ sets: Number(v) })}
-              options={[1, 2, 3, 4, 5].map((n) => ({ value: String(n), label: n === 1 ? "1 (Set A)" : `${n} (Sets A-${"ABCDE"[n - 1]})` }))} hint="Each set has shuffled order and its own answer key." />
-            <SelectField label="Question order" value={c.order} onChange={(v) => set({ order: v })}
+              options={[1, 2, 3, 4, 5].map((n) => ({ value: String(n), label: n === 1 ? "1 (Set A)" : `${n} (Sets A-${"ABCDE"[n - 1]})` }))} hint="All sets contain the same questions and have their own answer key." />
+            <SelectField label={c.sets > 1 ? "Set A question order" : "Question order"} value={c.selectionMode === "manual" ? "as_picked" : c.order}
+              disabled={c.selectionMode === "manual"} onChange={(v) => set({ order: v })}
               options={[{ value: "difficulty", label: "Easy first, then by topic" }, { value: "random", label: "Random order" }, { value: "as_picked", label: "As picked (manual)" }]} />
           </div>
-          {c.sets > 1 ? <Check label="Also shuffle options in sets B-E" checked={c.shuffleOptions} onChange={(v) => set({ shuffleOptions: v })} /> : null}
+          <TextField label="Footer text (optional)" maxLength={maxPaperFooterLength} value={c.details.footerText ?? ""}
+            onChange={(v) => setD({ footerText: v })} hint="Leave blank to use the template’s footer text. Text appears over the footer image when one is present." />
+          {c.sets > 1 ? <>
+            <div className="row help-row">
+              <h3>Order across sets</h3>
+              <HelpTip topic="Order across sets">Set A keeps the order above. Shuffling changes the order in other sets without changing which questions or answers they contain.</HelpTip>
+            </div>
+            <Check label="Shuffle question order across sets" checked={c.shuffleQuestions} onChange={(v) => set({ shuffleQuestions: v })} />
+            <Check label="Shuffle answer options across sets" checked={c.shuffleOptions} onChange={(v) => set({ shuffleOptions: v })} />
+          </> : null}
         </section>
       ) : null}
 
@@ -287,7 +339,19 @@ export function PaperWizard(): JSX.Element {
             <Field label="Start from a saved blueprint" htmlFor="bp">
               <select id="bp" defaultValue="" onChange={(e) => {
                 const b = blueprints.find((x) => x.id === e.target.value);
-                if (b) setC((cur) => ({ ...cur, ...b.config, details: cur.details, templateId: cur.templateId }));
+                if (b) setC((cur) => ({
+                  ...cur, ...b.config, details: cur.details, templateId: cur.templateId,
+                  marksOverride: b.config.marksOverride ? {
+                    mcq: String(b.config.marksOverride.mcq),
+                    descriptive: String(b.config.marksOverride.descriptive),
+                  } : cur.marksOverride,
+                  shuffleQuestions: b.config.shuffleQuestions ?? initial.shuffleQuestions,
+                  useNegativeMarking: b.config.useNegativeMarking ?? true,
+                  negativeMarkMode: b.config.negativeMarkMode ?? (b.config.negativeMarkOverride ? "absolute" : "question"),
+                  negativeMarkOverride: b.config.negativeMarkOverride || "0",
+                  includeAnswerLines: b.config.includeAnswerLines ?? false,
+                  answerLines: b.config.answerLines ?? initial.answerLines,
+                }));
               }}>
                 <option value="">Choose...</option>
                 {blueprints.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
@@ -301,7 +365,10 @@ export function PaperWizard(): JSX.Element {
                 <TextField label="Number of descriptive questions" type="number" min={0} value={String(c.descriptiveCount)} onChange={(v) => set({ descriptiveCount: Math.max(0, Number(v) || 0) })} />
               </div>
               <div className="field">
-                <span className="label">Difficulty</span>
+                <div className="row help-row">
+                  <span className="label">Difficulty</span>
+                  <HelpTip topic="Difficulty">Paper level uses a mix of difficulties. Exact counts lets you enter how many questions you want at each level.</HelpTip>
+                </div>
                 <Segmented label="Difficulty mode" value={c.difficultyMode} onChange={(v) => set({ difficultyMode: v })} options={[{ value: "level", label: "Paper level" }, { value: "custom", label: "Exact counts" }]} />
               </div>
               {c.difficultyMode === "level" ? (
@@ -326,16 +393,39 @@ export function PaperWizard(): JSX.Element {
               )}
             </>
           ) : null}
-          <Check label="Use fixed marks per question instead of each question's own marks" checked={c.useMarksOverride} onChange={(v) => set({ useMarksOverride: v })} />
+          <h3>Descriptive answer space</h3>
+          <AnswerLineFields enabled={c.includeAnswerLines} count={c.answerLines} error={lineError}
+            onToggle={(includeAnswerLines) => set({ includeAnswerLines })} onCount={(answerLines) => set({ answerLines })} />
+          <div className="row help-row">
+            <h3>Marking</h3>
+            <HelpTip topic="Paper marking">These settings apply to this paper, not the question bank. Negative marking applies only to wrong MCQ answers; unanswered questions lose no marks.</HelpTip>
+          </div>
+          <Check label="Use fixed marks per question" checked={c.useMarksOverride} onChange={(v) => set({ useMarksOverride: v })} />
           {c.useMarksOverride ? (
             <div className="grid cols-2">
-              <TextField label="Marks per MCQ" type="number" min={0} step="0.25" value={String(c.marksOverride.mcq)} onChange={(v) => set({ marksOverride: { ...c.marksOverride, mcq: Math.max(0, Number(v)) } })} hint="0 keeps the question's own marks." />
-              <TextField label="Marks per descriptive question" type="number" min={0} step="0.5" value={String(c.marksOverride.descriptive)} onChange={(v) => set({ marksOverride: { ...c.marksOverride, descriptive: Math.max(0, Number(v)) } })} hint="0 keeps the question's own marks." />
+              <TextField label="Marks per MCQ" type="number" min={0} max={1000} step="0.01" value={c.marksOverride.mcq} onChange={(v) => set({ marksOverride: { ...c.marksOverride, mcq: v } })}
+                error={invalidMCQMarks ? marksError : undefined} hint="0 keeps each question’s original marks." />
+              <TextField label="Marks per descriptive question" type="number" min={0} max={1000} step="0.01" value={c.marksOverride.descriptive} onChange={(v) => set({ marksOverride: { ...c.marksOverride, descriptive: v } })}
+                error={invalidDescMarks ? marksError : undefined} hint="0 keeps each question’s original marks." />
             </div>
           ) : null}
-          <TextField label="Override MCQ deduction" type="number" min={0} max={100} step="0.01" value={c.negativeMarkOverride}
-            onChange={(v) => set({ negativeMarkOverride: v.startsWith("-") ? "0" : v })}
-            hint="Leave blank to keep each question's deduction. Enter 0 to turn deductions off for this paper." />
+          <Check label="Enable negative marking for MCQs" checked={c.useNegativeMarking} onChange={(v) => set({ useNegativeMarking: v })} />
+          {!c.useNegativeMarking ? <p className="small muted">Off (0 marks deducted for a wrong answer).</p> : (
+            <div className="grid cols-2">
+              <SelectField label="Deduction type" value={c.negativeMarkMode} onChange={(v) => set({ negativeMarkMode: v })}
+                options={[{ value: "absolute", label: "Fixed amount (marks)" }, { value: "percentage", label: "Percentage of question marks" }, { value: "question", label: "Use question bank deductions" }]} />
+              {c.negativeMarkMode !== "question" ? (
+                <TextField label={c.negativeMarkMode === "percentage" ? "Deduction per wrong answer (%)" : "Deduction per wrong answer (marks)"}
+                  type="number" min={0} max={100} step="0.01" value={c.negativeMarkOverride} error={deductionError}
+                  onChange={(v) => set({ negativeMarkOverride: v })}
+                  hint={c.negativeMarkMode === "percentage"
+                    ? mcqMarks > 0 && !invalidMCQMarks && !deductionError
+                      ? `A wrong answer loses ${fmtMarks(deductionAtFixedMarks)} out of ${fmtMarks(mcqMarks)}.`
+                      : "Example: 25% of a 4-mark question deducts 1 mark."
+                    : "The deduction can’t exceed the marks for any selected MCQ."} />
+              ) : null}
+            </div>
+          )}
         </section>
       ) : null}
 
@@ -418,14 +508,19 @@ export function PaperWizard(): JSX.Element {
         <section className="card">
           <h2>Review</h2>
           <dl className="kv">
-            <dt>Title</dt><dd>{c.details.title}</dd>
+            <dt>Title</dt><dd>{c.details.title.trim() || "Not set"}</dd>
             <dt>Mode</dt><dd>{c.selectionMode}</dd>
             <dt>Questions</dt>
             <dd>{c.selectionMode === "manual" ? `${pinnedMCQ.length} MCQ, ${pinnedDesc.length} descriptive` : `${c.mcqCount} MCQ, ${c.descriptiveCount} descriptive`}</dd>
             {c.selectionMode !== "manual" ? (<><dt>Difficulty</dt><dd>{c.difficultyMode === "level" ? `Level ${c.level} - ${difficultyLabel[c.level]}` : "Exact counts"}</dd></>) : null}
             {c.selectionMode === "mixed" ? (<><dt>Pinned</dt><dd>{pinned.size} question(s)</dd></>) : null}
             <dt>Sets</dt><dd>{c.sets}</dd>
+            {c.sets > 1 ? <><dt>Shuffle in later sets</dt><dd>{[c.shuffleQuestions && "Question order", c.shuffleOptions && "Answer options"].filter(Boolean).join(" and ") || "None"}</dd></> : null}
+            <dt>Marks per question</dt><dd>{c.useMarksOverride ? `MCQ: ${mcqMarks || "original"}; descriptive: ${descMarks || "original"}` : "Use original marks"}</dd>
+            <dt>Negative marking</dt><dd>{deductionSummary}</dd>
+            <dt>Descriptive answer lines</dt><dd>{c.includeAnswerLines ? `${c.answerLines} per question` : "None (use separate answer sheets)"}</dd>
             <dt>Template</dt><dd>{templates.find((t) => t.id === c.templateId)?.name ?? "Default"}</dd>
+            {c.details.footerText?.trim() ? <><dt>Footer text</dt><dd>{c.details.footerText.trim()}</dd></> : null}
             {totalMarksEstimate !== undefined ? (<><dt>Total marks</dt><dd>{fmtMarks(totalMarksEstimate)}</dd></>) : null}
           </dl>
           {shortfall ? (
@@ -437,6 +532,7 @@ export function PaperWizard(): JSX.Element {
           ) : (
             <div style={{ marginTop: 16 }}><FormError error={error} /></div>
           )}
+          {error instanceof ApiError && error.fieldErrors().negativeMarkOverride ? <Button onClick={() => { setError(null); setStep(1); }}>Edit marking</Button> : null}
           <div className="row" style={{ marginTop: 16 }}>
             <Button onClick={async () => {
               const name = window.prompt("Blueprint name");

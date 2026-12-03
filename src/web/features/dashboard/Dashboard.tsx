@@ -29,11 +29,6 @@ export function Dashboard(): JSX.Element {
           </>
         }
       />
-      {st && !st.passwordHashingEnabled && st.appEnv !== "local" ? (
-        <div className="alert warn">
-          <strong>Password hashing is off.</strong> Passwords are stored as readable text. Turn on PASSWORD_HASHING_ENABLED and run <span className="mono">qpctl passwords migrate</span> before real students use the system.
-        </div>
-      ) : null}
       {st?.writeWarning ? (
         <div className="alert warn">
           Database writes today: {st.writesToday.toLocaleString()} of {st.writeLimit.toLocaleString()} on the free plan (70% warning). Consider Workers Paid if this happens regularly.

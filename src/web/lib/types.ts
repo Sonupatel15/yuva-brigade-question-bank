@@ -1,6 +1,10 @@
 // Types mirroring the API responses (src/server). Keep in sync with
 // packages/api-contract/openapi.yaml.
 
+
+import type { PaperDisplay } from "../../shared/paper-layout";
+import type { ArtworkSettings, PaperWatermark } from "../../shared/paper-branding";
+
 export type Role = "admin" | "setter" | "student";
 
 export interface User {
@@ -131,6 +135,7 @@ export interface PaperDetails {
   date: string;
   durationMinutes: number;
   instructions: string;
+  footerText?: string;
 }
 
 export interface PaperItem {
@@ -173,6 +178,7 @@ export interface Paper extends StaffAccess {
   title: string;
   details: PaperDetails;
   templateId: string;
+  answerLines?: number;
   selectionMode: "auto" | "manual" | "mixed";
   seed: number;
   status: "draft" | "kept" | "finalised";
@@ -202,6 +208,9 @@ export interface Availability {
 }
 
 export interface TemplateSettings {
+  artwork: ArtworkSettings;
+  display: PaperDisplay;
+  letterhead: "standard" | "yuva-brigade";
   institution: string;
   address: string;
   headerLines: string[];
@@ -231,6 +240,8 @@ export interface Template extends StaffAccess {
   name: string;
   isDefault: boolean;
   hasLogo: { left: boolean; right: boolean };
+  logoUrls: { left: string | null; right: string | null };
+  footerArtworkUrl: string | null;
   settings: TemplateSettings;
   updatedAt: string;
   version: number;
@@ -254,6 +265,10 @@ export interface RenderModel {
   template: {
     logos: Array<{ url: string; position: string }>;
     logoScale?: number;
+    footerArtwork?: string;
+    watermarks?: PaperWatermark[];
+    letterhead?: string;
+    display?: PaperDisplay;
     institution: string;
     address: string;
     headerLines: string[];
@@ -359,6 +374,8 @@ export interface QuestionResult {
 export interface Attempt {
   id: string;
   status: string;
+  guest: boolean;
+  roomCode: string;
   roomTitle: string;
   roomStatus: string;
   serverTime: string;
@@ -389,8 +406,6 @@ export interface Settings {
   purgeEnabled: boolean;
   purgeAfterDays: number;
   readOnly: boolean;
-  passwordHashingEnabled: boolean;
-  passwordScheme: string;
   mailMode: string;
   appEnv: string;
   writesToday: number;
