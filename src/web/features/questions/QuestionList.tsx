@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { Icon } from "../../components/icons";
-import { Badge, Button, Dialog, Difficulty, Empty, ErrorState, Loading, PageHead, Pagination, Tabs, TextField, useUi } from "../../components/ui";
+import { Badge, Button, Dialog, Difficulty, Empty, ErrorState, Loading, PageHead, Pagination, SelectField, Tabs, TextField, useUi } from "../../components/ui";
 import { del, errorMessage, post } from "../../lib/api";
 import { fmtMarks } from "../../lib/format";
 import { useCursorPage, useDebounced } from "../../lib/hooks";
 import { Link, setQuery, useLocation } from "../../lib/router";
 import { refreshTaxonomy } from "../../lib/taxonomy";
 import type { Question } from "../../lib/types";
-import { emptyFilter, filterQuery, QuestionFilters, type QFilter } from "./filters";
+import { emptyFilter, filterQuery, inclusionOptions, QuestionFilters, type QFilter } from "./filters";
 
 export function QuestionStem({ q }: { q: Question }): JSX.Element {
   return (
@@ -18,12 +18,13 @@ export function QuestionStem({ q }: { q: Question }): JSX.Element {
       <div className="row" style={{ gap: 6, marginTop: 4 }}>
         {q.type === "mcq_multi" ? <Badge tone="blue">multiple answers</Badge> : null}
         {q.status === "draft" ? <Badge tone="amber">draft</Badge> : null}
+        {q.inclusion === "must_include" ? <Badge tone="green">must include</Badge> : q.inclusion === "preferred" ? <Badge tone="gray">preferred</Badge> : null}
       </div>
     </div>
   );
 }
 
-type BulkAction = "set_subject" | "set_topic" | "add_tags" | "remove_tags" | "set_difficulty" | "set_marks" | "delete";
+type BulkAction = "set_subject" | "set_topic" | "add_tags" | "remove_tags" | "set_difficulty" | "set_marks" | "set_inclusion" | "delete";
 
 export function QuestionList(): JSX.Element {
   const { query } = useLocation();
@@ -97,6 +98,7 @@ export function QuestionList(): JSX.Element {
           <Button size="sm" onClick={() => setBulk("remove_tags")}>Remove tags</Button>
           <Button size="sm" onClick={() => setBulk("set_difficulty")}>Difficulty</Button>
           <Button size="sm" onClick={() => setBulk("set_marks")}>Marks</Button>
+          <Button size="sm" onClick={() => setBulk("set_inclusion")}>Include in paper</Button>
           <Button size="sm" variant="danger" onClick={() => setBulk("delete")}>Delete</Button>
           <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>Clear</Button>
         </div>
@@ -180,7 +182,7 @@ function BulkDialog({ action, ids, onClose, onDone }: { action: BulkAction; ids:
   const [error, setError] = useState("");
   const titles: Record<BulkAction, string> = {
     set_subject: "Set subject", set_topic: "Set topic", add_tags: "Add tags", remove_tags: "Remove tags",
-    set_difficulty: "Set difficulty", set_marks: "Set marks", delete: "Delete questions",
+    set_difficulty: "Set difficulty", set_marks: "Set marks", set_inclusion: "Set include in paper", delete: "Delete questions",
   };
   const run = async (): Promise<void> => {
     setBusy(true);
@@ -191,6 +193,7 @@ function BulkDialog({ action, ids, onClose, onDone }: { action: BulkAction; ids:
     if (action === "add_tags" || action === "remove_tags") body.tags = value.split(/[;,]/).map((t) => t.trim()).filter(Boolean);
     if (action === "set_difficulty") body.difficulty = Number(value);
     if (action === "set_marks") body.marks = Number(value);
+    if (action === "set_inclusion") body.inclusion = value || "optional";
     try {
       const r = await post<{ updated: number }>("/questions/bulk", body);
       onDone(r.updated);
@@ -218,6 +221,8 @@ function BulkDialog({ action, ids, onClose, onDone }: { action: BulkAction; ids:
         <TextField label="Difficulty (1-5)" type="number" min={1} max={5} value={value} onChange={setValue} />
       ) : null}
       {action === "set_marks" ? <TextField label="Marks" type="number" step="0.25" value={value} onChange={setValue} /> : null}
+      {action === "set_inclusion" ? <SelectField label="Include in question paper" value={value || "optional"} onChange={setValue}
+        options={inclusionOptions.map((o) => ({ value: o.value, label: o.label }))} /> : null}
     </Dialog>
   );
 }

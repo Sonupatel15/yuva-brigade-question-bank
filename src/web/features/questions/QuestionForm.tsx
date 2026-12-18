@@ -1,7 +1,8 @@
 import { Button, SelectField, Segmented, TextField } from "../../components/ui";
 import { difficultyLabel } from "../../lib/format";
 import { languageOptions } from "../../lib/languages";
-import type { Option, Question } from "../../lib/types";
+import type { Inclusion, Option, Question } from "../../lib/types";
+import { inclusionOptions } from "./filters";
 
 export interface QuestionDraft {
   type: "mcq" | "descriptive";
@@ -19,6 +20,7 @@ export interface QuestionDraft {
   tags: string;
   status: "active" | "draft";
   scoringMode: "all_or_nothing" | "partial";
+  inclusion: Inclusion;
   source: string;
 }
 
@@ -44,6 +46,7 @@ export function emptyDraft(type: "mcq" | "descriptive" = "mcq"): QuestionDraft {
     tags: "",
     status: "active",
     scoringMode: "all_or_nothing",
+    inclusion: "optional",
     source: "",
   };
 }
@@ -65,6 +68,7 @@ export function draftFromQuestion(q: Question): QuestionDraft {
     tags: q.tags.map((t) => t.name).join("; "),
     status: q.status,
     scoringMode: q.scoringMode,
+    inclusion: q.inclusion ?? "optional",
     source: q.source ?? "",
   };
 }
@@ -86,6 +90,7 @@ export function draftToPayload(d: QuestionDraft, version?: number): Record<strin
     tags: d.tags.split(/[;,]/).map((t) => t.trim()).filter(Boolean),
     status: d.status,
     scoringMode: d.scoringMode,
+    inclusion: d.inclusion,
     source: d.source,
     version,
   };
@@ -164,6 +169,9 @@ export function QuestionForm({ value: d, onChange, errors = {}, allowTypeChange,
           value={d.negativeMark} onChange={(v) => set({ negativeMark: v })} error={errors.negativeMark} hint="Applies when a paper uses question bank deductions. 0 means no deduction." /> : null}
         {!compact ? <SelectField label="Status" value={d.status} onChange={(v) => set({ status: v })}
           options={[{ value: "active", label: "Active (used for papers)" }, { value: "draft", label: "Draft (excluded)" }]} /> : null}
+        {!compact ? <SelectField label="Include in question paper" value={d.inclusion} onChange={(v) => set({ inclusion: v })}
+          options={inclusionOptions.map((o) => ({ value: o.value, label: o.label }))} error={errors.inclusion}
+          hint="Must include questions are picked first when a paper prioritises them; preferred ones fill any gap." /> : null}
       </div>
       {!compact ? <fieldset className="stack question-classifications">
         <legend>Classifications</legend>

@@ -1,6 +1,8 @@
 // DOCX builder (EXP-01..EXP-07): runs in the browser from the same render model as the print view,
 // so numbering and answers always match. The docx library is loaded on demand.
 import { yuvaLetterhead } from "../../../shared/paper-branding";
+import { docxColor, formatNumber, lineSpacingFactor, marginPoints } from "../../../shared/paper-design";
+import { linePitch, pageSizeOf, twips } from "../../../shared/paper-layout";
 import { get } from "../../lib/api";
 import { fmtMarks, safeFileName } from "../../lib/format";
 import { scriptRuns } from "../../lib/languages";
@@ -42,22 +44,35 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
   const p = model.paper;
   const isKey = model.kind === "answer_key";
   const size = t.fontSize * 2;
-  const letter = t.pageSize === "Letter";
   const branded = t.letterhead === "yuva-brigade";
-  const { metadata, instructions, candidateFields, keyLabel } = paperDisplay(model);
-  const pageHeight = letter ? 15840 : 16838;
+  const { metadata, instructions, candidateFields, keyLabel, design, examinerRows } = paperDisplay(model);
+  const sheet = pageSizeOf(t.pageSize);
+  const margin = twips(marginPoints(design.margins));
+  const lineFactor = lineSpacingFactor(design.lineSpacing);
+  const accent = docxColor(design.accentColor);
+  const headerAlign = design.headerAlign === "left" ? AlignmentType.LEFT : AlignmentType.CENTER;
+  const pageHeight = twips(sheet.height);
   const footerInset = 420;
-  const pageWidth = (letter ? 12240 : 11906) - 2000;
+  const pageWidth = twips(sheet.width) - margin * 2;
   const contentWidth = Math.floor(pageWidth / 15);
   const none = { style: BorderStyle.NONE, size: 0, color: "FFFFFF" };
   const noBorders = { top: none, bottom: none, left: none, right: none, insideHorizontal: none, insideVertical: none };
-  const para = (text: string, opts: { bold?: boolean; italic?: boolean; align?: (typeof AlignmentType)[keyof typeof AlignmentType]; keepNext?: boolean; size?: number; indent?: number; color?: string; spacingAfter?: number } = {}): InstanceType<typeof Paragraph> =>
+  type ParaOptions = {
+    bold?: boolean; italic?: boolean; align?: (typeof AlignmentType)[keyof typeof AlignmentType]; keepNext?: boolean; size?: number;
+    indent?: number; color?: string; spacingAfter?: number; pageBreakBefore?: boolean;
+    border?: ConstructorParameters<typeof Paragraph>[0] extends infer O ? O extends { border?: infer B } ? B : never : never;
+    shading?: { fill: string; type: (typeof d.ShadingType)[keyof typeof d.ShadingType]; color: string };
+  };
+  const para = (text: string, opts: ParaOptions = {}): InstanceType<typeof Paragraph> =>
     new Paragraph({
       alignment: opts.align,
       keepNext: opts.keepNext,
       keepLines: true,
+      pageBreakBefore: opts.pageBreakBefore,
+      border: opts.border,
+      shading: opts.shading,
       indent: opts.indent ? { left: opts.indent } : undefined,
-      spacing: { after: opts.spacingAfter ?? 60 },
+      spacing: { after: opts.spacingAfter ?? 60, line: Math.round(240 * lineFactor) },
       children: text.split("\n").flatMap((line, i) => [
         ...(i > 0 ? [new TextRun({ break: 1 })] : []),
         ...scriptRuns(line).map(({ text, script }) => new TextRun({ text, bold: opts.bold, italics: opts.italic, size: opts.size ?? size,
@@ -80,9 +95,9 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
   const logoParagraphs = (pos: string, alignment: (typeof AlignmentType)[keyof typeof AlignmentType]): InstanceType<typeof Paragraph>[] =>
     logos.filter((l) => l.pos === pos).map((l) => new Paragraph({ alignment, children: [new ImageRun(l.img)] }));
   const centreBlock = [
-    ...(t.institution ? [para(t.institution, { bold: true, align: AlignmentType.CENTER, size: size + 8 })] : []),
-    ...(t.address ? [para(t.address, { align: AlignmentType.CENTER })] : []),
-    ...t.headerLines.map((h) => para(h, { align: AlignmentType.CENTER })),
+    ...(t.institution ? [para(t.institution, { bold: true, align: headerAlign, size: size + 8, color: accent })] : []),
+    ...(t.address ? [para(t.address, { align: headerAlign })] : []),
+    ...t.headerLines.map((h) => para(h, { align: headerAlign })),
   ];
   if (logos.length) {
     const columnWidths = widths.map((pct) => Math.round(pageWidth * pct / 100));
@@ -105,24 +120,45 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
     header.push(...centreBlock);
   }
   if (branded && header.length) header.push(new Paragraph({
-    border: { bottom: { style: BorderStyle.SINGLE, size: 12, color: "111111" } },
+    border: { bottom: { style: BorderStyle.SINGLE, size: 12, color: accent } },
     spacing: { line: 40, lineRule: d.LineRuleType.EXACT, after: 120 },
   }));
-  if (p.exam || p.title) header.push(para(p.exam || p.title, { bold: true, align: AlignmentType.CENTER, size: size + 4 }));
-  if (p.exam && p.title && p.title !== p.exam) header.push(para(p.title, { align: AlignmentType.CENTER }));
+  if (p.exam || p.title) header.push(para(p.exam || p.title, { bold: true, align: headerAlign, size: size + 4 }));
+  if (p.exam && p.title && p.title !== p.exam) header.push(para(p.title, { align: headerAlign }));
   if (isKey) header.push(para("Answer Key - For Evaluator Use Only", { bold: true, align: AlignmentType.CENTER, color: "AA0000" }));
-  metadata.forEach((row) => header.push(para(row.join("    "), { align: AlignmentType.CENTER })));
-  if (candidateFields.length) header.push(para(candidateFields.map((f) => `${f}: ____________________`).join("   "), { spacingAfter: 160 }));
+  metadata.forEach((row) => header.push(para(row.join("    "), { align: headerAlign })));
+  const thin = { style: BorderStyle.SINGLE, size: 4, color: "666666" };
+  const boxBorders = { top: thin, bottom: thin, left: thin, right: thin };
+  if (candidateFields.length && design.candidateStyle === "table") {
+    header.push(new Table({
+      width: { size: pageWidth, type: WidthType.DXA }, columnWidths: [2200, pageWidth - 2200], layout: d.TableLayoutType.FIXED,
+      rows: candidateFields.map((field) => new TableRow({ children: [
+        new TableCell({ borders: boxBorders, width: { size: 2200, type: WidthType.DXA }, children: [para(field, { bold: true, spacingAfter: 40 })] }),
+        new TableCell({ borders: boxBorders, width: { size: pageWidth - 2200, type: WidthType.DXA }, children: [new Paragraph("")] }),
+      ] })),
+    }), new Paragraph({ spacing: { after: 120 } }));
+  } else if (candidateFields.length) {
+    header.push(para(candidateFields.map((f) => `${f}: ____________________`).join("   "), { spacingAfter: 160 }));
+  }
   if (instructions) {
     header.push(para("General instructions", { bold: true, keepNext: true }));
     header.push(para(instructions, { spacingAfter: 160 }));
   }
   const body: Array<InstanceType<typeof Paragraph> | InstanceType<typeof Table>> = [];
+  const accentLine = { style: BorderStyle.SINGLE, size: 8, color: accent };
+  const headingStyle: Partial<ParaOptions> = design.sectionStyle === "band"
+    ? { color: "FFFFFF", shading: { fill: accent, type: d.ShadingType.CLEAR, color: "auto" } }
+    : design.sectionStyle === "boxed" ? { color: accent, border: { top: accentLine, bottom: accentLine, left: accentLine, right: accentLine } }
+      : design.sectionStyle === "underline" ? { color: accent, border: { bottom: accentLine } } : { color: accent };
+  const pitch = Math.round(twips(linePitch(t.fontSize, lineFactor)));
   for (const s of model.sections) {
     const heading = [t.display?.sectionHeadings !== false ? s.title : "", t.display?.maximumMarks !== false ? `(${fmtMarks(s.totalMarks)} marks)` : ""].filter(Boolean).join("    ");
-    if (heading) body.push(para(heading, { bold: true, keepNext: true, size: size + 2, spacingAfter: 80 }));
-    if (s.instructions && !isKey) body.push(para(s.instructions, { italic: true, keepNext: true }));
-    for (const it of s.items) {
+    const firstBreaks = !isKey && !!s.items[0]?.pageBreakBefore;
+    if (heading) body.push(para(heading, { bold: true, keepNext: true, size: size + 2, spacingAfter: 80, pageBreakBefore: firstBreaks, ...headingStyle }));
+    if (s.instructions && !isKey) body.push(para(s.instructions, { italic: true, keepNext: true, pageBreakBefore: firstBreaks && !heading }));
+    for (const [index, it] of s.items.entries()) {
+      const breakHere = !isKey && !!it.pageBreakBefore && (index > 0 || (!heading && !(s.instructions && !isKey)));
+      const number = formatNumber(it.number, design.numbering);
       const marks = t.showMarks ? `  [${fmtMarks(it.marks)}]` : "";
       const deduction = it.negativeMark ? `  (−${fmtMarks(it.negativeMark)} if wrong)` : "";
       const multi = it.multi && !isKey ? " (more than one option may be correct)" : "";
@@ -132,7 +168,7 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
         const marksWidth = t.showMarks ? 960 : 0;
         const widths = [numberWidth, pageWidth - numberWidth - marksWidth, ...(t.showMarks ? [marksWidth] : [])];
         const cells = [
-          para(`${it.number}.`, { bold: true, keepNext: hasMore, spacingAfter: 40 }),
+          para(number, { bold: true, keepNext: hasMore, spacingAfter: 40 }),
           para(`${it.text}${deduction}`, { keepNext: hasMore, spacingAfter: 40 }),
           ...(t.showMarks ? [para(marks.trim(), { align: AlignmentType.RIGHT, keepNext: hasMore, spacingAfter: 40 })] : []),
         ];
@@ -144,7 +180,7 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
           })) })],
         }));
       } else {
-        body.push(para(`${it.number}. ${it.text}${multi}${marks}${deduction}`, { keepNext: hasMore, spacingAfter: 40 }));
+        body.push(para(`${number} ${it.text}${multi}${marks}${deduction}`, { keepNext: hasMore, spacingAfter: 40, pageBreakBefore: breakHere }));
       }
       if (it.options && !isKey) {
         if (t.optionLayout === "grid") {
@@ -159,14 +195,22 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
           it.options.forEach((o, i) => body.push(para(`(${o.label}) ${o.text}`, { indent: 400, keepNext: i < (it.options?.length ?? 0) - 1, spacingAfter: 20 })));
         }
       }
-      if (!isKey && it.answerLines) {
+      if (!isKey && it.answerLines && design.answerLineStyle === "box") {
+        body.push(new Table({
+          width: { size: pageWidth - 400, type: WidthType.DXA }, columnWidths: [pageWidth - 400], indent: { size: 400, type: WidthType.DXA },
+          rows: [new TableRow({ height: { value: it.answerLines * pitch, rule: d.HeightRule.EXACT }, cantSplit: true,
+            children: [new TableCell({ borders: boxBorders, children: [new Paragraph("")] })] })],
+        }));
+      } else if (!isKey && it.answerLines) {
         for (let i = 0; i < it.answerLines; i++) body.push(new Paragraph({
           indent: { left: 400 },
-          spacing: { line: 360, lineRule: d.LineRuleType.EXACT },
-          tabStops: [{ type: d.TabStopType.RIGHT, position: pageWidth - 80, leader: d.LeaderType.UNDERSCORE }],
+          spacing: { line: pitch, lineRule: d.LineRuleType.EXACT },
+          tabStops: [{ type: d.TabStopType.RIGHT, position: pageWidth - 80,
+            leader: design.answerLineStyle === "dotted" ? d.LeaderType.DOT : d.LeaderType.UNDERSCORE }],
           children: [new TextRun({ children: [new d.Tab()], color: "888888" })],
         }));
       }
+      if (!isKey && it.answerSpace) body.push(new Paragraph({ spacing: { before: it.answerSpace * pitch } }));
       if (isKey && it.answer) {
         body.push(para(`Answer: ${it.answer.text}`, { indent: 680, bold: !!it.answer.labels?.length, keepNext: !!(it.answer.explanation || it.answer.notes) }));
         if (it.answer.explanation) body.push(para(`Explanation: ${it.answer.explanation}`, { indent: 680, italic: true }));
@@ -174,6 +218,22 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
       }
     }
   }
+  if (examinerRows.length) {
+    const cols = examinerRows.length + 2;
+    const width = Math.floor(pageWidth / cols);
+    const cell = (value: string, bold = false) => new TableCell({ borders: boxBorders, width: { size: width, type: WidthType.DXA },
+      children: [para(value, { bold, align: AlignmentType.CENTER, spacingAfter: 0, size: size - 2 })] });
+    body.push(para("For examiner use only", { bold: true, keepNext: true, spacingAfter: 60 }), new Table({
+      width: { size: width * cols, type: WidthType.DXA }, columnWidths: Array<number>(cols).fill(width), layout: d.TableLayoutType.FIXED,
+      rows: [
+        new TableRow({ children: [cell("Question", true), ...examinerRows.map((r) => cell(String(r.number), true)), cell("Total", true)] }),
+        new TableRow({ children: [cell("Maximum", true), ...examinerRows.map((r) => cell(fmtMarks(r.marks))), cell(fmtMarks(p.totalMarks))] }),
+        new TableRow({ children: [cell("Awarded", true), ...examinerRows.map(() => cell("")), cell("")] }),
+      ],
+    }));
+  }
+  const pageBorder = design.pageBorder === "none" ? undefined
+    : { style: design.pageBorder === "double" ? BorderStyle.DOUBLE : BorderStyle.SINGLE, size: design.pageBorder === "double" ? 6 : 8, color: accent, space: 24 };
   const footerChildren = [
     ...scriptRuns([t.footer, keyLabel].filter(Boolean).join("    "))
       .map(({ text, script }) => new TextRun({ text, size: 18, sizeComplexScript: 18, font: script ? `Noto Sans ${script}` : undefined })),
@@ -186,13 +246,13 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
     verticalPosition: { relative: d.VerticalPositionRelativeFrom.PAGE, offset: (pageHeight - footerInset - artworkHeight) * 635 },
   } }) : undefined;
   const watermarks = await Promise.all((t.watermarks ?? []).map(async (mark) => {
-    const width = (pageWidth + 2000) * mark.size / 100;
+    const width = (pageWidth + margin * 2) * mark.size / 100;
     const size = Math.round(width / 15);
     return new ImageRun({
       type: "png", data: await watermarkImage(mark), transformation: { width: size, height: size },
       floating: {
         behindDocument: true, allowOverlap: true, wrap: { type: d.TextWrappingType.NONE },
-        horizontalPosition: { relative: d.HorizontalPositionRelativeFrom.PAGE, offset: Math.round(((pageWidth + 2000) * mark.x / 100 - width / 2) * 635) },
+        horizontalPosition: { relative: d.HorizontalPositionRelativeFrom.PAGE, offset: Math.round(((pageWidth + margin * 2) * mark.x / 100 - width / 2) * 635) },
         verticalPosition: { relative: d.VerticalPositionRelativeFrom.PAGE, offset: Math.round((pageHeight * mark.y / 100 - width / 2) * 635) },
       },
     });
@@ -200,11 +260,13 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
   const doc = new Document({
     creator: "Question Paper Platform",
     title: `${p.title || p.exam || model.publicId} - ${isKey ? "Answer key" : "Question paper"} - Set ${model.setCode}`,
-    styles: { default: { document: { run: { font: "Calibri" } } } },
+    styles: { default: { document: { run: { font: design.fontFamily === "serif" ? "Times New Roman" : "Calibri" } } } },
     sections: [{
-      properties: { page: { size: { width: pageWidth + 2000, height: pageHeight },
-        margin: { top: 1000, bottom: artwork ? 1280 : 1000, left: 1000, right: 1000,
-          ...(artwork ? { footer: 740 } : {}) } } },
+      properties: { page: { size: { width: pageWidth + margin * 2, height: pageHeight },
+        margin: { top: margin, bottom: artwork ? Math.max(1280, margin) : margin, left: margin, right: margin,
+          ...(artwork ? { footer: 740 } : {}) },
+        ...(pageBorder ? { borders: { pageBorders: { display: d.PageBorderDisplay.ALL_PAGES, offsetFrom: d.PageBorderOffsetFrom.TEXT },
+          pageBorderTop: pageBorder, pageBorderBottom: pageBorder, pageBorderLeft: pageBorder, pageBorderRight: pageBorder } } : {}) } },
       headers: { default: new Header({ children: watermarks.length ? [new Paragraph({ children: watermarks })] : [] }) },
       footers: { default: new Footer({ children: [
         new Paragraph({ alignment: AlignmentType.CENTER, children: footerArt ? [footerArt, ...footerChildren] : footerChildren }),

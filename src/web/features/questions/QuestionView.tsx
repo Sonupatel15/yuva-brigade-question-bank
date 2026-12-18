@@ -6,6 +6,7 @@ import { difficultyLabel, fmtDateTime, fmtMarks } from "../../lib/format";
 import { useApi } from "../../lib/hooks";
 import { Link, navigate } from "../../lib/router";
 import type { Question } from "../../lib/types";
+import { inclusionLabel } from "./filters";
 
 interface Version {
   versionNo: number;
@@ -124,6 +125,8 @@ export function QuestionView({ id }: { id: string }): JSX.Element {
             <dd>{d.tags.length ? d.tags.map((t) => t.name).join(", ") : "-"}</dd>
             <dt>Status</dt>
             <dd>{d.status}</dd>
+            <dt>Include in paper</dt>
+            <dd>{inclusionLabel(d.inclusion)}</dd>
             {d.type === "mcq_multi" ? (
               <>
                 <dt>Scoring</dt>

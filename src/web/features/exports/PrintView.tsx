@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { yuvaLetterhead } from "../../../shared/paper-branding";
+import { pageSizeOf } from "../../../shared/paper-layout";
 import { Button, ErrorState, Loading } from "../../components/ui";
 import { post } from "../../lib/api";
 import { useQueryParam } from "../../lib/router";
@@ -24,9 +25,10 @@ export function PrintView({ id }: { id: string }): JSX.Element {
   useEffect(() => {
     if (!model) return;
     document.title = exportFileName(model, "pdf").replace(/\.pdf$/, "");
-    const size = model.template.pageSize === "Letter" ? "letter" : "A4";
-    const pageWidth = size === "letter" ? 215.9 : 210;
-    const pageHeight = size === "letter" ? 279.4 : 297;
+    const sheet = pageSizeOf(model.template.pageSize);
+    const size = sheet.css;
+    const pageWidth = sheet.width * 25.4 / 72;
+    const pageHeight = sheet.height * 25.4 / 72;
     const watermarkHeight = (pageWidth - 28) * yuvaLetterhead.footerAspect;
     const style = document.createElement("style");
     style.textContent = `
@@ -45,6 +47,10 @@ export function PrintView({ id }: { id: string }): JSX.Element {
         .no-print { display: none !important; }
         body { background: #fff; }
         .paper-sheet { border: 0; box-shadow: none; padding: 0; }
+        .paper-sheet .q.page-start { break-before: page; page-break-before: always; }
+        .paper-sheet .sec:has(> h3 + .q.page-start, > p + .q.page-start) { break-before: page; }
+        .paper-sheet .sec:has(> h3 + .q.page-start, > p + .q.page-start) > .q.page-start:first-of-type { break-before: auto; }
+        .paper-sheet .page-divider { display: none; }
         .print-content .paper-sheet, .print-content .paper-sheet.letter-sheet { aspect-ratio: auto; overflow: visible; position: relative; z-index: 1; background: transparent; }
         .paper-sheet .paper-watermarks { display: none; }
         .print-page-watermarks {

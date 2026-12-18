@@ -210,6 +210,9 @@ importers:
       '@fontsource/noto-sans-telugu':
         specifier: ^5.3.0
         version: 5.3.0
+      '@fontsource/noto-serif':
+        specifier: ^5.3.1
+        version: 5.3.1
       '@hono/node-server':
         specifier: ^2.1.11
         version: 2.1.11(hono@4.13.23)
@@ -768,6 +771,9 @@ packages:
 
   '@fontsource/noto-sans-telugu@5.3.0':
     resolution: {integrity: sha512-D5AD91Ok2wURk6Vf4sOe2KA3nf0M7qePboNVuvJbguOqLAplh3cGkEIX1qi9u1Jjcz9QWblQ5BbTXI/c+QjB9Q==}
+
+  '@fontsource/noto-serif@5.3.1':
+    resolution: {integrity: sha512-jcyHu5i85asa4Vy7wo80f54W1qHqc5fDon2xbxBkM3yRkVn4KEsuTAOXPmRbvTH3D7ZSASl0Hz5d7/I24yVjLA==}
 
   '@hono/node-server@2.1.11':
     resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
@@ -3548,6 +3554,8 @@ snapshots:
   '@fontsource/noto-sans-tamil@5.3.0': {}
 
   '@fontsource/noto-sans-telugu@5.3.0': {}
+
+  '@fontsource/noto-serif@5.3.1': {}
 
   '@hono/node-server@2.1.11(hono@4.13.23)':
     dependencies:

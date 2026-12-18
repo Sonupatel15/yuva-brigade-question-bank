@@ -2,7 +2,10 @@
 // packages/api-contract/openapi.yaml.
 
 
-import type { PaperDisplay } from "../../shared/paper-layout";
+import type { AnswerLayout, PageSize, PaperDisplay } from "../../shared/paper-layout";
+import type { TemplateDesign } from "../../shared/paper-design";
+
+export type Inclusion = "must_include" | "preferred" | "optional";
 import type { ArtworkSettings, PaperWatermark } from "../../shared/paper-branding";
 
 export type Role = "admin" | "setter" | "student";
@@ -60,6 +63,7 @@ export interface Question {
   untagged: boolean;
   status: "active" | "draft";
   scoringMode: "all_or_nothing" | "partial";
+  inclusion: Inclusion;
   source?: string;
   usageCount: number;
   lastUsedAt?: string | null;
@@ -179,6 +183,8 @@ export interface Paper extends StaffAccess {
   details: PaperDetails;
   templateId: string;
   answerLines?: number;
+  answerLayout?: AnswerLayout;
+  pageSize?: PageSize;
   selectionMode: "auto" | "manual" | "mixed";
   seed: number;
   status: "draft" | "kept" | "finalised";
@@ -205,6 +211,7 @@ export interface Paper extends StaffAccess {
 export interface Availability {
   mcq: number[];
   descriptive: number[];
+  inclusion?: Record<"mcq" | "descriptive", Record<Inclusion, number>>;
 }
 
 export interface TemplateSettings {
@@ -222,12 +229,13 @@ export interface TemplateSettings {
   sectionBInstructions: string;
   footer: string;
   pageNumbers: boolean;
-  pageSize: "A4" | "Letter";
+  pageSize: PageSize;
   fontSize: number;
   optionLayout: "vertical" | "grid";
   showMarks: boolean;
   candidateFields: string[];
   answerLines: number;
+  design: TemplateDesign;
   showExplanationsInKey: boolean;
   showNotesInKey: boolean;
 }
@@ -255,6 +263,10 @@ export interface RenderItem {
   multi?: boolean;
   options?: Array<{ label: string; text: string }>;
   answerLines?: number;
+  /** Blank answer space, in line heights, when lines are switched off. */
+  answerSpace?: number;
+  /** Start this question on a new sheet. */
+  pageBreakBefore?: boolean;
   answer?: { labels?: string[]; text: string; explanation?: string; notes?: string };
 }
 
@@ -280,6 +292,7 @@ export interface RenderModel {
     optionLayout: string;
     showMarks: boolean;
     candidateFields: string[];
+    design?: TemplateDesign;
   };
   paper: { title: string; exam: string; class: string; subject: string; date: string; durationMinutes: number; totalMarks: number; instructions: string };
   sections: Array<{ key: string; title: string; instructions: string; totalMarks: number; items: RenderItem[] }>;
@@ -290,6 +303,7 @@ export interface RoomCounts {
   writing: number;
   submitted: number;
   graded: number;
+  awaitingGrading?: number;
   tabSwitches: number;
 }
 

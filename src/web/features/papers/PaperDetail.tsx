@@ -1,7 +1,7 @@
 import { useEffect, useState, type DragEvent } from "react";
-import { answerLinesError, maxAnswerLines, maxPaperFooterLength, startingAnswerLines, validAnswerLines } from "../../../shared/paper-layout";
+import { maxAnswerLines, maxPaperFooterLength, pageSizeNames, pageSizes, startingAnswerLines, type PageSize } from "../../../shared/paper-layout";
 import { Icon } from "../../components/icons";
-import { Badge, Button, Check, Dialog, Difficulty, ErrorState, FormError, Loading, PageHead, Pagination, Segmented, StatusBadge, Tabs, TextField, useUi } from "../../components/ui";
+import { Badge, Button, Check, Dialog, Difficulty, ErrorState, FormError, Loading, PageHead, Pagination, Segmented, SelectField, StatusBadge, Tabs, TextField, useUi } from "../../components/ui";
 import { ApiError, del, errorMessage, get, patch, post, put } from "../../lib/api";
 import { downloadBlob, fmtDateTime, fmtMarks } from "../../lib/format";
 import { useApi, useListPage, useMediaQuery } from "../../lib/hooks";
@@ -13,7 +13,7 @@ import { PaperPreview } from "../exports/PaperPreview";
 import { QuestionForm, type QuestionDraft } from "../questions/QuestionForm";
 import { QuestionPicker } from "../questions/QuestionPicker";
 import { ShareButton } from "../admin/Sharing";
-import { AnswerLineFields } from "./AnswerLineFields";
+import { AnswerSpaceFields, answerSpaceError, answerSpacePayload, type AnswerSpaceDraft } from "./AnswerLineFields";
 
 type View = "paper" | "key" | "both" | "edit";
 
@@ -281,10 +281,10 @@ function EditItemDialog({ paper, item, onClose, onSaved }: { paper: Paper; item:
   const [d, setD] = useState<QuestionDraft>({
     type: item.section === "mcq" ? "mcq" : "descriptive", stem: item.stem, language: item.language ?? "und", options: item.options ?? [], modelAnswer: item.modelAnswer ?? "",
     explanation: item.explanation ?? "", notes: item.notes ?? "", marks: String(item.marks), negativeMark: String(item.negativeMark), difficulty: item.difficulty, subject: "", topic: "", tags: "",
-    status: "active", scoringMode: "all_or_nothing", source: "",
+    status: "active", scoringMode: "all_or_nothing", inclusion: "optional", source: "",
   });
   const [lines, setLines] = useState(String(item.answerLines));
-  const legacyLines = paper.answerLines === undefined && item.section === "descriptive";
+  const legacyLines = paper.answerLines === undefined && !paper.answerLayout && item.section === "descriptive";
   const [alsoBank, setAlsoBank] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -368,10 +368,13 @@ function DetailsDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () 
   const [tpl, setTpl] = useState(paper.templateId);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [error, setError] = useState<unknown>(null);
-  const [lines, setLines] = useState(String(paper.answerLines || startingAnswerLines));
-  const [includeLines, setIncludeLines] = useState((paper.answerLines ?? 0) > 0);
-  const [useUniformLines, setUseUniformLines] = useState(paper.answerLines !== undefined);
-  const lineError = useUniformLines && includeLines && !validAnswerLines(lines) ? answerLinesError : undefined;
+  const [space, setSpace] = useState<AnswerSpaceDraft>(paper.answerLayout
+    ? { ...paper.answerLayout, linesPerQuestion: String(paper.answerLayout.linesPerQuestion) }
+    : { lines: (paper.answerLines ?? startingAnswerLines) > 0, perPage: 0, linesPerQuestion: String(paper.answerLines || startingAnswerLines) });
+  const [pageSize, setPageSize] = useState<PageSize | "">(paper.pageSize ?? "");
+  const [useUniformLines, setUseUniformLines] = useState(paper.answerLines !== undefined || !!paper.answerLayout);
+  const lineError = useUniformLines ? answerSpaceError(space) : undefined;
+  const template = templates.find((t) => t.id === tpl);
   useEffect(() => {
     get<Template[]>("/templates").then(setTemplates).catch(() => undefined);
   }, []);
@@ -381,7 +384,7 @@ function DetailsDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () 
       <Button variant="primary" disabled={!!lineError} onClick={async () => {
         try {
           onSaved(await patch<Paper>(`/papers/${paper.id}`, {
-            details: d, templateId: tpl, answerLines: useUniformLines ? (includeLines ? Number(lines) : 0) : undefined,
+            details: d, templateId: tpl, pageSize, ...(useUniformLines ? { answerLayout: answerSpacePayload(space) } : {}),
           }));
         } catch (e) {
           setError(e);
@@ -396,21 +399,21 @@ function DetailsDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () 
         <TextField label="Subject" value={d.subject} onChange={(v) => setD({ ...d, subject: v })} />
         <TextField label="Date" type="date" value={d.date} onChange={(v) => setD({ ...d, date: v })} />
         <TextField label="Duration (minutes)" type="number" value={String(d.durationMinutes)} onChange={(v) => setD({ ...d, durationMinutes: Number(v) || 0 })} />
-        <div className="field">
-          <label htmlFor="tplsel">Template</label>
-          <select id="tplsel" value={tpl} onChange={(e) => setTpl(e.target.value)}>
-            {templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-          </select>
-        </div>
+        <SelectField label="Template" value={tpl} onChange={setTpl} options={templates.map((t) => ({ value: t.id, label: t.name }))} />
+        <SelectField label="Page size" value={pageSize} onChange={setPageSize}
+          options={[{ value: "", label: `Template default (${template?.settings.pageSize ?? "A4"})` },
+            ...pageSizeNames.map((name) => ({ value: name, label: pageSizes[name].label }))]} />
       </div>
       <TextField label="Additional instructions" multiline value={d.instructions} onChange={(v) => setD({ ...d, instructions: v })} />
       <TextField label="Footer text (optional)" maxLength={maxPaperFooterLength} value={d.footerText ?? ""}
         onChange={(v) => setD({ ...d, footerText: v })} hint="Leave blank to use the template’s footer text. Text appears over the footer image when one is present." />
-      {paper.answerLines === undefined ? (
-        <Check label="Use one answer-line setting for this paper" checked={useUniformLines} onChange={setUseUniformLines} />
+      <h3>Descriptive answer space</h3>
+      {paper.answerLines === undefined && !paper.answerLayout ? (
+        <Check label="Use one answer-space setting for this paper" checked={useUniformLines} onChange={setUseUniformLines} />
       ) : null}
       {useUniformLines ? (
-        <AnswerLineFields enabled={includeLines} count={lines} error={lineError} onToggle={setIncludeLines} onCount={setLines} />
+        <AnswerSpaceFields value={space} onChange={setSpace} pageSize={pageSize || template?.settings.pageSize || "A4"}
+          fontSize={template?.settings.fontSize} design={template?.settings.design} />
       ) : null}
     </Dialog>
   );

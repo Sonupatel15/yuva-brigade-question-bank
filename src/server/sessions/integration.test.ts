@@ -7,7 +7,7 @@ import { openSQLite } from "../sqlite.ts";
 type Room = {
   id: string; code: string; title: string; status: string; version: number; paperSets?: string[];
   openedAt: string | null; closedAt: string | null; canEdit: boolean; canGrade: boolean;
-  counts: { joined: number; writing: number; submitted: number; graded: number; tabSwitches: number };
+  counts: { joined: number; writing: number; submitted: number; graded: number; awaitingGrading: number; tabSwitches: number };
 };
 type Join = { attemptId: string; resumeKey?: string; resumed: boolean };
 type Attempt = {
@@ -138,12 +138,16 @@ test("room access, guest resume, concurrent answer saves and mixed grading prese
   const exhausted = await api<{ error: { code: string } }>("POST", joinPath, 409, {}, student);
   assert.equal(exhausted.error.code, "attempts_exhausted");
   assert.equal((await api<Room>("POST", `${roomPath}/close`, 200, undefined, owner)).counts.submitted, 2);
-  const gq = await api<{ items: { id: string }[]; attempts: { attemptId: string; pending: number }[] }>("GET", `${roomPath}/grading`, 200, undefined, grader);
+  const gq = await api<{ items: { id: string }[]; attempts: { attemptId: string; pending: number; answeredCount: number }[] }>("GET", `${roomPath}/grading`, 200, undefined, grader);
   assert.deepEqual(gq.items.map(({ id }) => id), ["written"]);
   assert.equal(gq.attempts[0]?.attemptId, guest.attemptId);
   assert.equal(gq.attempts[0]?.pending, 1);
+  // The logged-in student wrote no descriptive answer: nothing to grade, already scored as graded.
+  assert.deepEqual(gq.attempts.map((attempt) => attempt.answeredCount), [1, 0]);
+  assert.equal((await api<Room>("GET", roomPath, 200, undefined, owner)).counts.awaitingGrading, 1);
   const grading = await api("PUT", `${guestPath}/grades`, 200, { grades: { written: { marks: 3, feedback: "Clear" } } }, grader);
   assert.deepEqual(grading, { mcqScore: 1.25, descriptiveScore: 3, totalScore: 4.25, graded: true });
+  assert.equal((await api<Room>("GET", roomPath, 200, undefined, owner)).counts.awaitingGrading, 0);
 
   await api("POST", joinPath, 422, { resumeKey: guest.attemptId });
   const resumed = await send("POST", joinPath, 200, { resumeKey: guest.resumeKey });

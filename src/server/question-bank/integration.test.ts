@@ -95,10 +95,10 @@ test("import preview and commit detect language, classify repeats, and undo only
   const path = `/imports/${batch.id}`;
   const base = { difficulty: "2", options: ["Yes", "No"], correctAnswer: "B" };
   const rows = [
-    { ...base, row: 2, slNo: "4", question: "ಈ ಉತ್ತರ ಸರಿಯೇ?", negativeMark: "1.25" },
+    { ...base, row: 2, slNo: "4", question: "ಈ ಉತ್ತರ ಸರಿಯೇ?", negativeMark: "1.25", inclusion: "Must include" },
     { ...base, row: 3, question: "Q4. ಈ ಉತ್ತರ ಸರಿಯೇ!", options: ["No", "Yes"], correctAnswer: "A" },
     { ...base, row: 4, question: "What is given ಇಲ್ಲಿ?", correctAnswer: "Option 1 and Opt. 2" },
-    { ...base, row: 5, question: "Need two options", options: ["Yes"] },
+    { ...base, row: 5, question: "Need two options", options: ["Yes"], inclusion: "sometimes" },
   ];
   type Report = { status: string; language?: string; detectedLanguage?: boolean; languageReview?: string; questionId?: string };
   const first = await api<Report[]>("POST", `${path}/rows`, 200, { mcq: rows.slice(0, 1) });
@@ -113,9 +113,11 @@ test("import preview and commit detect language, classify repeats, and undo only
   const saved = await api<{ rows: Report[] }>("GET", path);
   const used = saved.rows[0]?.questionId;
   assert.ok(used);
-  const source = await db.one("SELECT source_ref, negative_mark FROM questions WHERE id = ?", used);
+  const source = await db.one("SELECT source_ref, negative_mark, inclusion FROM questions WHERE id = ?", used);
   assert.equal(source?.source_ref, "Bank.xlsx#MCQ Questions#Sl No 4");
   assert.equal(source?.negative_mark, 1.25);
+  assert.equal(source?.inclusion, "must_include");
+  assert.equal((await db.one("SELECT inclusion FROM questions WHERE id <> ? AND deleted_at IS NULL", used))?.inclusion, "optional");
   await db.exec(`INSERT INTO templates(id,name,settings_json,created_at,created_by,updated_at)
     VALUES ('template','Template','{}',?,'teacher',?)`, now, now);
   await db.exec(`INSERT INTO papers(id,public_id,title,details_json,template_id,selection_mode,config_json,seed,created_at,created_by,updated_at)

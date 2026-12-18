@@ -18,8 +18,21 @@ export type ValidQuestion = {
   topic: string;
   tags: string[];
   source: string;
+  inclusion: Inclusion;
   hash: string;
 };
+
+export const inclusionValues = ["must_include", "preferred", "optional"] as const;
+export type Inclusion = (typeof inclusionValues)[number];
+const inclusionWords: Record<string, Inclusion> = {
+  "": "optional", optional: "optional", no: "optional", n: "optional", normal: "optional",
+  must_include: "must_include", "must include": "must_include", must: "must_include", yes: "must_include", y: "must_include", mandatory: "must_include",
+  preferred: "preferred", prefer: "preferred", maybe: "preferred", important: "preferred",
+};
+/** Reads the "Include in Paper" value; undefined means the text is not a known choice. */
+export function parseInclusion(value: string): Inclusion | undefined {
+  return inclusionWords[lower(trimSpace(value)).replace(/[-\s]+/g, " ").replace("must_include", "must include")];
+}
 
 export const SHEETS = { mcq: "MCQ Questions", descriptive: "Descriptive Questions" };
 export type Sheet = keyof typeof SHEETS;
@@ -47,13 +60,13 @@ export const questionSchema = z.object({
   type: text, stem: text, language: text, options: z.array(optionSchema).nullish().transform((v) => v ?? null),
   modelAnswer: text, explanation: text, notes: text, marks: number, negativeMark: z.number().nullish().transform((v) => v ?? undefined),
   difficulty: integer, subject: text, topic: text, tags: z.array(text).nullish().transform((v) => v ?? null),
-  status: text, scoringMode: text, source: text, version: integer,
+  status: text, scoringMode: text, source: text, version: integer, inclusion: text,
 });
 export type QuestionInput = z.output<typeof questionSchema>;
 
 const rowSchema = z.object({
   row: integer, slNo: text, question: text, language: text, difficulty: text, marks: text,
-  notes: text, subject: text, topic: text, tags: text, source: text,
+  notes: text, subject: text, topic: text, tags: text, source: text, inclusion: text,
 });
 export const mcqSchema = rowSchema.extend({ options: strings, correctAnswer: text, negativeMark: text, explanation: text });
 export const descSchema = rowSchema.extend({ answer: text });
@@ -333,6 +346,8 @@ export async function validateRow(sheet: Sheet, input: MCQRow | DescRow): Promis
       } else negativeMark = n;
     }
   }
+  const inclusion = parseInclusion(input.inclusion);
+  if (!inclusion) add("Include in Paper", "use Must include, Preferred or Optional");
   const subject = clean(input.subject), topic = clean(input.topic);
   if (splitClassifications(subject).some((name) => name.includes(">") || length(name) > 80)) {
     add("Subject", "use names of up to 80 characters without '>'");
@@ -350,13 +365,14 @@ export async function validateRow(sheet: Sheet, input: MCQRow | DescRow): Promis
   const q = {
     type, stem, language: language!, options, modelAnswer, explanation, notes: clean(input.notes), marks: marks!,
     negativeMark, difficulty: difficulty!, subject, topic, tags: splitTags(input.tags), source: clean(input.source),
-    hash: await hash(stem, sheet === "mcq" ? texts : undefined),
+    inclusion: inclusion!, hash: await hash(stem, sheet === "mcq" ? texts : undefined),
   };
   return { q, errors };
 }
 
 function columnField(column: string): string {
   if (column === "Negative Marks") return "negativeMark";
+  if (column === "Include in Paper") return "inclusion";
   if (column === "Questions") return "stem";
   if (column.startsWith("Option") || column === "Correct Answer") return "options";
   if (column === "Answers") return "modelAnswer";

@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { artworkPositions, watermarkLimits, yuvaArtwork, type ArtworkSlot } from "../../shared/paper-branding.ts";
-import { paperDisplayOptions, type PaperDisplay } from "../../shared/paper-layout.ts";
+import { isPageSize, paperDisplayOptions, type PaperDisplay } from "../../shared/paper-layout.ts";
+import { defaultDesign, designPresets, normaliseDesign, type TemplateDesign } from "../../shared/paper-design.ts";
+
+const designPresetFor = (id: string) => ({ preset: id, ...designPresets.find((preset) => preset.id === id)?.design });
 import {
   ApiError, bool, conflict, forbidden, id, invalid, json, notFound, num, parse, stmt, str,
   type Context, type Router, type Row, type Statement,
@@ -25,21 +28,24 @@ const settingsFields = z.object({
   logoScale: int, instructions: text, sectionAInstructions: text, sectionBInstructions: text, footer: text,
   pageNumbers: flag, pageSize: text, fontSize: int, optionLayout: text, showMarks: flag,
   candidateFields: texts, answerLines: int, showExplanationsInKey: flag, showNotesInKey: flag,
+  design: z.unknown().optional(),
 });
 function paperDisplayOptionsKeys() {
   return Object.keys(paperDisplayOptions) as (keyof PaperDisplay)[];
 }
 const settingsSchema = settingsFields.nullish().transform((v) => v ?? settingsFields.parse({}));
 type SettingsFields = z.output<typeof settingsFields>;
-type TemplateSettings = Omit<SettingsFields, "logoScale" | "headerLines" | "candidateFields"> & {
+type TemplateSettings = Omit<SettingsFields, "logoScale" | "headerLines" | "candidateFields" | "design"> & {
   logoScale?: number;
   headerLines: string[];
   candidateFields: string[];
+  design: TemplateDesign;
 };
 const inputSchema = z.object({ name: text, isDefault: flag, settings: settingsSchema, version: int });
 type TemplateInput = z.output<typeof inputSchema>;
 
 export function defaultTemplateSettings(): Omit<TemplateSettings, "headerLines"> & { headerLines: null } {
+  // Each call returns a fresh design object so callers can change it safely.
   return {
     institution: "Your Institution Name", address: "Address line", headerLines: null,
     logoLeftPosition: "left", logoRightPosition: "right", letterhead: "standard", display: {}, artwork: {},
@@ -48,6 +54,7 @@ export function defaultTemplateSettings(): Omit<TemplateSettings, "headerLines">
     sectionBInstructions: "Answer in your own words. Marks depend on accuracy and completeness.",
     footer: "", pageNumbers: true, pageSize: "A4", fontSize: 11, optionLayout: "vertical", showMarks: true,
     candidateFields: ["Name", "Roll No"], answerLines: 4, showExplanationsInKey: true, showNotesInKey: false,
+    design: { ...defaultDesign },
   };
 }
 
@@ -58,7 +65,8 @@ function normaliseSettings(settings: SettingsFields): TemplateSettings {
     ...rest,
     logoLeftPosition: position(settings.logoLeftPosition), logoRightPosition: position(settings.logoRightPosition),
     ...([50, 75, 100, 125].includes(logoScale) ? { logoScale } : {}),
-    pageSize: settings.pageSize === "Letter" ? "Letter" : "A4",
+    pageSize: isPageSize(settings.pageSize) ? settings.pageSize : "A4",
+    design: normaliseDesign(settings.design),
     fontSize: settings.fontSize >= 9 && settings.fontSize <= 16 ? settings.fontSize : 11,
     optionLayout: settings.optionLayout === "grid" ? "grid" : "vertical",
     answerLines: settings.answerLines >= 0 && settings.answerLines <= 30 ? settings.answerLines : 4,
@@ -106,7 +114,8 @@ export async function ensureBuiltInTemplates(c: Pick<Context, "db" | "now">, act
     stmt(`INSERT INTO templates(id, name, logo_left_key, logo_right_key, settings_json, created_at, created_by, updated_at)
       VALUES (?, 'Yuva Brigade', ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
     yuvaTemplateId, yuvaArtwork.left, yuvaArtwork.right,
-    JSON.stringify({ ...defaults, institution: "", address: "", letterhead: "yuva-brigade" }), now, actorId, now),
+    JSON.stringify({ ...defaults, institution: "", address: "", letterhead: "yuva-brigade",
+      design: { ...defaults.design, ...designPresetFor("yuva") } }), now, actorId, now),
   );
 }
 

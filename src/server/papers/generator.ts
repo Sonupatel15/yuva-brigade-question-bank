@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { maxAnswerLines, maxPaperFooterLength } from "../../shared/paper-layout.ts";
+import { maxAnswerLines, maxPaperFooterLength, pageSizeNames } from "../../shared/paper-layout.ts";
 import { ApiError, num, str, type Context, type SqlValue } from "../core.ts";
 
 export const text = z.string().nullish().transform((v) => v ?? "");
@@ -9,6 +9,18 @@ export const flag = z.boolean().nullish().transform((v) => v ?? false);
 export const texts = z.array(z.string()).nullish().transform((v) => v ?? null);
 const customCounts = z.record(z.string(), z.number().int()).nullish().transform((v) => v ?? null);
 export const answerLinesSchema = z.number().int().min(0).max(maxAnswerLines);
+export const answerLayoutSchema = z.object({
+  lines: z.boolean().default(true),
+  perPage: z.number().int().min(0).max(4).default(1),
+  linesPerQuestion: z.number().int().min(1).max(maxAnswerLines).default(4),
+});
+export const pageSizeSchema = z.enum(pageSizeNames as [string, ...string[]]);
+export const inclusionSchema = z.object({
+  enabled: z.boolean().default(false),
+  percent: z.number().int().min(0).max(100).default(0),
+});
+export type InclusionConfig = z.output<typeof inclusionSchema>;
+export const inclusionRank: Record<string, number> = { must_include: 0, preferred: 1, optional: 2 };
 
 export const detailsSchema = z.object({
   title: text, examName: text, className: text, subject: text, date: text,
@@ -39,12 +51,15 @@ export const generateSchema = z.object({
   negativeMarkOverride: z.number().nullish().transform((v) => v ?? undefined),
   negativeMarkMode: z.enum(["absolute", "percentage"]).optional(),
   answerLines: answerLinesSchema.default(0),
+  answerLayout: answerLayoutSchema.optional(),
+  pageSize: pageSizeSchema.optional(),
+  inclusion: inclusionSchema.nullish().transform((v) => v ?? undefined),
   sets: int, shuffleQuestions: z.boolean().nullish().transform((v) => v ?? true),
   shuffleOptions: flag, order: text, templateId: text, details: detailsSchema, seed: int,
 });
 export type GenerateInput = z.output<typeof generateSchema>;
 export type Section = "mcq" | "descriptive";
-type Candidate = { id: string; usage: number };
+export type Candidate = { id: string; usage: number; rank?: number };
 type Shortfall = { type: string; requested: number; available: number; missing: number; availablePerDifficulty: number[] };
 
 export const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
@@ -272,12 +287,50 @@ export async function paperCandidates(c: Context, section: Section, filters: Gen
   }
   const types = groupTypes(section);
   where.push(`q.type IN (${types.map(() => "?").join(",")})`);
-  const rows = await c.db.query(`SELECT q.id, q.difficulty, q.usage_count FROM questions q WHERE ${where.join(" AND ")}`, ...args, ...types);
+  const rows = await c.db.query(`SELECT q.id, q.difficulty, q.usage_count, q.inclusion FROM questions q WHERE ${where.join(" AND ")}`, ...args, ...types);
   const groups = levels.map((): Candidate[] => []);
   for (const row of rows) {
     const id = str(row, "id");
     const difficulty = num(row, "difficulty");
-    if (!excluded.has(id)) groups[difficulty - 1]?.push({ id, usage: num(row, "usage_count") });
+    if (!excluded.has(id)) groups[difficulty - 1]?.push({ id, usage: num(row, "usage_count"), rank: inclusionRank[str(row, "inclusion")] ?? 2 });
   }
   return groups;
+}
+
+/**
+ * Picks questions for one section, first filling a quota with must-include questions (topped up with
+ * preferred ones), then the rest from everything else. Both passes reuse select(), so difficulty targets
+ * and borrowing behave exactly as without the quota. A short must-include pool only adds a note.
+ */
+export function selectWithInclusion(
+  type: string, count: number, targets: number[], pinned: number[], candidates: Candidate[][], rng: PaperRandom,
+  inclusion: InclusionConfig | undefined, pinnedMust = 0,
+): ReturnType<typeof select> {
+  if (!inclusion?.enabled || inclusion.percent <= 0) return select(type, count, targets, pinned, candidates, rng);
+  const remaining = Math.max(0, count - pinned.reduce((a, b) => a + b, 0));
+  const quota = Math.min(remaining, Math.max(0, Math.ceil(count * inclusion.percent / 100) - pinnedMust));
+  const level = new Map(candidates.flatMap((list, i) => list.map((cand) => [cand.id, i] as const)));
+  const picked: string[] = [];
+  const pool = (rank: number) => candidates.map((list) => list.filter((cand) => (cand.rank ?? 2) === rank && !picked.includes(cand.id)));
+  const size = (groups: Candidate[][]) => groups.reduce((n, list) => n + list.length, 0);
+  const take = (groups: Candidate[][], n: number) => {
+    if (n <= 0) return 0;
+    const result = select(type, n, distribute(n, targets), levels.map(() => 0), groups, rng);
+    if ("picked" in result) picked.push(...result.picked);
+    return "picked" in result ? result.picked.length : 0;
+  };
+  const notes: string[] = [];
+  const must = take(pool(0), Math.min(quota, size(pool(0))));
+  if (must < quota) {
+    const preferred = take(pool(1), Math.min(quota - must, size(pool(1))));
+    const missing = quota - must - preferred;
+    notes.push(`Must-include quota for ${type}: ${quota} wanted, ${must} must-include available`
+      + (preferred ? `, ${preferred} taken from preferred` : "")
+      + (missing ? `, ${missing} filled from other questions` : ""));
+  }
+  const used = levels.map((_, i) => pinned[i]! + picked.filter((key) => level.get(key) === i).length);
+  const rest = candidates.map((list) => list.filter((cand) => !picked.includes(cand.id)));
+  const result = select(type, count, targets, used, rest, rng);
+  if ("shortfall" in result) return result;
+  return { picked: [...picked, ...result.picked], notes: [...notes, ...result.notes] };
 }

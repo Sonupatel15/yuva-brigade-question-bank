@@ -5,17 +5,19 @@ import { createRuntime } from "../app.ts";
 import { generateKey, issueToken, unixSeconds } from "../identity/crypto.ts";
 import type { QuestionView } from "../question-bank/index.ts";
 import { openSQLite } from "../sqlite.ts";
-import { borrowOrder, distribute, PaperRandom, select } from "./generator.ts";
+import { answerLayoutFrom, fillAnswerLines, pageSizeNames } from "../../shared/paper-layout.ts";
+import { formatNumber, formatOptionLabel, normaliseDesign } from "../../shared/paper-design.ts";
+import { borrowOrder, distribute, PaperRandom, select, selectWithInclusion } from "./generator.ts";
 import type { PaperItem, PaperView } from "./index.ts";
 import type { templateFromRow } from "./templates.ts";
 
 type Template = ReturnType<typeof templateFromRow>;
 type Paper = PaperView & { items: PaperItem[] };
 type Render = {
-  template: { logos: { url: string; position: string }[]; footerArtwork?: string; footer: string; watermarks?: unknown[] };
+  template: { logos: { url: string; position: string }[]; footerArtwork?: string; footer: string; watermarks?: unknown[]; pageSize: string };
   paper: { title: string };
   sections: { items: {
-    number: number; text: string; negativeMark?: number; answerLines?: number;
+    number: number; text: string; negativeMark?: number; answerLines?: number; answerSpace?: number; pageBreakBefore?: boolean;
     options?: { label: string; text: string; correct?: boolean }[];
     answer?: { labels?: string[]; notes?: string };
   }[] }[];
@@ -39,6 +41,45 @@ test("generation borrows in difficulty order and prefers less-used questions", (
   assert.deepEqual(select("MCQs", 7, [0, 0, 7, 0, 0], [0, 0, 1, 0, 0], candidates, new PaperRandom(42)), {
     shortfall: { type: "MCQs", requested: 6, available: 5, missing: 1, availablePerDifficulty: [1, 1, 2, 0, 1] },
   });
+});
+
+test("answer space fills the sheet and scales with page size and questions per sheet", () => {
+  const lines = (pageSize: string, perPage: number, stemChars = 80) => fillAnswerLines({ pageSize, fontSize: 11, margin: 50, perPage, stemChars });
+  for (const size of pageSizeNames) assert.ok(lines(size, 1) > lines(size, 2), size);
+  assert.ok(lines("A3", 1) > lines("A4", 1) && lines("A4", 1) > lines("A5", 1));
+  assert.ok(lines("Legal", 1) > lines("Letter", 1));
+  assert.ok(lines("A4", 1) >= 25 && lines("A4", 1) <= 40, `A4 gives ${lines("A4", 1)} lines`);
+  assert.ok(lines("A4", 1, 2000) < lines("A4", 1, 50), "long questions leave fewer lines");
+  assert.equal(lines("A5", 4, 5000), 1, "never below one line");
+  assert.deepEqual(answerLayoutFrom(undefined), { lines: true, perPage: 0, linesPerQuestion: 4 });
+  assert.deepEqual(answerLayoutFrom({ answerLines: 0 }), { lines: false, perPage: 0, linesPerQuestion: 4 });
+  assert.deepEqual(answerLayoutFrom({ answerLayout: { perPage: 9, lines: false } }), { lines: false, perPage: 1, linesPerQuestion: 4 });
+});
+
+test("design options normalise unknown values and format labels", () => {
+  assert.deepEqual(normaliseDesign({ fontFamily: "comic", accentColor: "red", numbering: "q", examinerBox: true }),
+    { ...normaliseDesign(undefined), numbering: "q", examinerBox: true });
+  assert.deepEqual([0, 1, 2].map((i) => formatOptionLabel(i, "roman")), ["i", "ii", "iii"]);
+  assert.deepEqual([formatNumber(3, "dot"), formatNumber(3, "q"), formatNumber(3, "paren")], ["3.", "Q3.", "(3)"]);
+});
+
+test("must-include questions fill their quota first without breaking difficulty targets", () => {
+  const level = (prefix: string, ranks: number[]) => ranks.map((rank, i) => ({ id: `${prefix}${i}`, usage: 0, rank }));
+  const candidates = [[], [], level("m", [0, 0, 1, 2, 2, 2, 2, 2]), [], []];
+  const targets = [0, 0, 4, 0, 0];
+  const none = [0, 0, 0, 0, 0];
+  const plain = select("MCQs", 4, targets, none, candidates, new PaperRandom(7));
+  assert.deepEqual(selectWithInclusion("MCQs", 4, targets, none, candidates, new PaperRandom(7), { enabled: true, percent: 0 }), plain);
+  const half = selectWithInclusion("MCQs", 4, targets, none, candidates, new PaperRandom(7), { enabled: true, percent: 50 });
+  assert.ok("picked" in half);
+  assert.deepEqual(half.picked.slice(0, 2).sort(), ["m0", "m1"]);
+  assert.equal(half.picked.length, 4);
+  assert.deepEqual(half.notes, []);
+  const most = selectWithInclusion("MCQs", 4, targets, none, candidates, new PaperRandom(7), { enabled: true, percent: 100 });
+  assert.ok("picked" in most);
+  assert.deepEqual(most.picked.slice(0, 3).sort(), ["m0", "m1", "m2"]);
+  assert.match(most.notes[0] ?? "", /4 wanted, 2 must-include available, 1 taken from preferred, 1 filled from other questions/);
+  assert.ok("shortfall" in selectWithInclusion("MCQs", 9, [0, 0, 9, 0, 0], none, candidates, new PaperRandom(7), { enabled: true, percent: 50 }));
 });
 
 test("papers, templates and blueprints round-trip on the HTTP API and migrated SQLite", async (t) => {
@@ -114,6 +155,13 @@ test("papers, templates and blueprints round-trip on the HTTP API and migrated S
       options: [{ text: "Yes", correct: true }, { text: "No", correct: false }], marks: 2, negativeMark: .25, tags: ["Sample"],
     })).value);
   }
+  const must = (await send<QuestionView>("PATCH", `/questions/${bank[2].id}`, { partial: true, inclusion: "Must include" })).value;
+  assert.equal(must.inclusion, "must_include");
+  assert.equal((await send<QuestionView>("PATCH", `/questions/${bank[2].id}`, { partial: true, stem: "Which option is right at difficulty 3?" })).value.inclusion,
+    "must_include", "a partial edit keeps the inclusion");
+  await send("PATCH", `/questions/${bank[1].id}`, { partial: true, inclusion: "sometimes" }, "alice", 422);
+  const inclusionCounts = (await send<{ inclusion: { mcq: Record<string, number> } }>("POST", "/questions/availability", { filters: {} })).value.inclusion.mcq;
+  assert.deepEqual(inclusionCounts, { must_include: 1, preferred: 0, optional: 4 });
   await send("POST", "/questions", {
     type: "descriptive", stem: "Explain the water cycle.", language: "en", difficulty: 3,
     modelAnswer: "Evaporation, condensation and precipitation.", notes: "Teacher notes", marks: 4,
@@ -178,6 +226,23 @@ test("papers, templates and blueprints round-trip on the HTTP API and migrated S
   const withoutLines = (await send<Paper>("PATCH", brandedPath, { details: branded.details, answerLines: 0 })).value;
   assert.ok(withoutLines.items.every((item) => item.answerLines === 0));
   assert.deepEqual(await renderLines("A", "question_paper"), [undefined, undefined]);
+  const renderSection = async () => (await send<Render>("GET", `${brandedPath}/render-model?set=A&kind=question_paper`)).value;
+  await send("PATCH", brandedPath, { details: branded.details, answerLayout: { lines: true, perPage: 1, linesPerQuestion: 4 }, pageSize: "A5" });
+  let rendered = await renderSection();
+  assert.equal(rendered.template.pageSize, "A5");
+  const onePerSheet = rendered.sections.at(-1)!.items;
+  assert.deepEqual(onePerSheet.map((item) => item.pageBreakBefore), [true, true]);
+  assert.ok(onePerSheet.every((item) => (item.answerLines ?? 0) > 5), "lines fill the sheet");
+  await send("PATCH", brandedPath, { details: branded.details, answerLayout: { lines: false, perPage: 2, linesPerQuestion: 4 }, pageSize: "" });
+  rendered = await renderSection();
+  assert.equal(rendered.template.pageSize, "A4");
+  const twoPerSheet = rendered.sections.at(-1)!.items;
+  assert.deepEqual(twoPerSheet.map((item) => item.pageBreakBefore), [true, undefined]);
+  assert.ok(twoPerSheet.every((item) => item.answerLines === undefined && (item.answerSpace ?? 0) > 0), "blank space without lines");
+  await send("PATCH", brandedPath, { details: branded.details, answerLayout: { lines: true, perPage: 0, linesPerQuestion: 6 } });
+  assert.deepEqual(await renderLines("A", "question_paper"), [6, 6]);
+  await send("PATCH", brandedPath, { details: branded.details, answerLayout: { lines: true, perPage: 5, linesPerQuestion: 4 } }, "alice", 422);
+  await send("PATCH", brandedPath, { details: branded.details, pageSize: "B5" }, "alice", 422);
   const uploaded = (await send<Template>("POST", `${yuva}/logo`, { slot: "left", dataBase64: "iVBORw0KGgo=" }, "admin")).value;
   await send("POST", `${yuva}/logo`, { slot: "right", remove: true }, "admin");
   await app.startup();
