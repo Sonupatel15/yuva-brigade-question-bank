@@ -302,7 +302,11 @@ export function SessionDetail({ id, monitor }: { id: string; monitor?: boolean }
             {room.counts.graded} graded. Tab switches recorded: {room.counts.tabSwitches} (informational). Refreshes every 30 seconds while this page is visible.
           </p>
           <div className="row">
-            {canGrade ? <Link className="btn" to={`/sessions/${id}/grading`}>Grade descriptive answers</Link> : null}
+            {canGrade && (room.counts.awaitingGrading ?? room.counts.submitted - room.counts.graded) > 0 ? (
+              <Link className="btn" to={`/sessions/${id}/grading`}>
+                Grade descriptive answers ({room.counts.awaitingGrading ?? room.counts.submitted - room.counts.graded})
+              </Link>
+            ) : canGrade && room.counts.submitted > 0 ? <span className="small muted">Nothing to grade: no descriptive answers are waiting.</span> : null}
             <Link className="btn primary" to={`/sessions/${id}/results`}>Results</Link>
           </div>
         </section>

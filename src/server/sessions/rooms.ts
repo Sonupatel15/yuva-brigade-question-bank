@@ -12,7 +12,7 @@ const roomSelect = `SELECT r.*, p.public_id AS paper_public_id, p.title AS paper
   FROM rooms r JOIN papers p ON p.id = r.paper_id LEFT JOIN users u ON u.id = r.created_by`;
 const alphabet = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 const noAccess = { canShare: false, canEdit: false, canGrade: false };
-const emptyCounts = { joined: 0, writing: 0, submitted: 0, graded: 0, tabSwitches: 0 };
+const emptyCounts = { joined: 0, writing: 0, submitted: 0, graded: 0, awaitingGrading: 0, tabSwitches: 0 };
 const roomInput = z.object({
   paperId: z.string().nullish(),
   title: z.string().nullish(),
@@ -180,12 +180,17 @@ async function roomView(c: Context, row: Row) {
     else counts.submitted += count;
     if (status === "graded") counts.graded += count;
   }
+  // Attempts with no descriptive answer text are scored as graded on submit, so this counts only real grading work.
+  counts.awaitingGrading = counts.submitted - counts.graded;
   const access = await staffAccess(c, "rooms", fields.id, fields.createdBy);
   return { ...fields, ...(access ?? noAccess), counts, serverTime };
 }
 
 export async function getRoom(c: Context, roomId = c.param("id")) {
-  const room = await roomView(c, await loadRoom(c, roomId, "view"));
+  const row = await loadRoom(c, roomId, "view");
+  // Score auto-submitted attempts first so "awaiting grading" excludes attempts with nothing to grade.
+  await gradePending(c, roomId, 25);
+  const room = await roomView(c, row);
   if (!room.canEdit) return room;
   const sets = (await c.db.query("SELECT set_code FROM paper_sets WHERE paper_id = ? ORDER BY set_code", room.paperId))
     .map((row) => str(row, "set_code"));
@@ -535,7 +540,7 @@ export async function gradingQueue(c: Context) {
       }
     }
     return { attemptId: str(attempt, "id"), name: str(attempt, "full_name") || `${str(attempt, "guest_name")} (guest)`,
-      status: str(attempt, "status"), answers, grades, pending };
+      status: str(attempt, "status"), answers, grades, pending, answeredCount: Object.keys(answers).length };
   });
   attempts.sort((a, b) => b.pending - a.pending);
   return { room, items, attempts };

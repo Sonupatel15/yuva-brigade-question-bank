@@ -2,7 +2,7 @@ import { z } from "zod";
 import { ApiError, bool, clampLimit, duplicate, id, invalid, isUniqueViolation, json, notFound, num, stmt, str } from "../core.ts";
 import type { Context, Router, Row, SqlValue, Statement } from "../core.ts";
 import { nullableStr, nullableText, TaxResolver } from "./taxonomy.ts";
-import { decode, flag, integer, isMCQ, number, parseFloatCell, questionSchema, strings, text, trimSpace, validateBankInput } from "./validation.ts";
+import { decode, flag, integer, isMCQ, number, parseFloatCell, parseInclusion, questionSchema, strings, text, trimSpace, validateBankInput } from "./validation.ts";
 import type { Option, QuestionInput, ValidQuestion } from "./validation.ts";
 
 type TagRef = { id: string; name: string };
@@ -28,6 +28,7 @@ export interface QuestionView {
   untagged: boolean;
   status: string;
   scoringMode: string;
+  inclusion: string;
   source?: string;
   usageCount: number;
   lastUsedAt?: string;
@@ -82,7 +83,7 @@ function questionFromRow(r: Row): QuestionView {
     subjectId, subjectName: nullableStr(r, "subject_name"), topicId, topicName: nullableStr(r, "topic_name"),
     subjects: json<string[]>(r, "subjects_json", []), topics: json<string[]>(r, "topics_json", []), tags: [],
     untagged: subjectId === null && topicId === null && !bool(r, "has_tags"),
-    status: str(r, "status"), scoringMode: str(r, "scoring_mode"), source: str(r, "source") || undefined,
+    status: str(r, "status"), scoringMode: str(r, "scoring_mode"), inclusion: str(r, "inclusion") || "optional", source: str(r, "source") || undefined,
     usageCount: num(r, "usage_count"), lastUsedAt: nullableStr(r, "last_used_at") ?? undefined,
     importBatchId: nullableStr(r, "import_batch_id") ?? undefined,
     createdAt: str(r, "created_at"), createdBy: str(r, "created_by"), createdByName: str(r, "created_by_name") || undefined,
@@ -141,6 +142,8 @@ async function listQuestions(c: Context, deleted: boolean): Promise<Page<Questio
     if (checks.length) where.push(`(${checks.join(" OR ")})`);
   }
   if (/^(?:1|t|T|true|TRUE|True)$/.test(query(c, "untagged"))) add(untagged("q"));
+  const inclusions = csv(query(c, "inclusion")).filter((value) => ["must_include", "preferred", "optional"].includes(value));
+  if (inclusions.length) add(`q.inclusion${inJson}`, JSON.stringify(inclusions));
   const creator = query(c, "createdBy"), status = query(c, "status");
   if (creator) add("q.created_by = ?", creator);
   if (status) add("q.status = ?", status);
@@ -205,11 +208,11 @@ export function insertQuestionStatements(c: Context, qid: string, q: ValidQuesti
   const now = c.now().toISOString();
   return [
     stmt(`INSERT INTO questions(id, type, stem, options_json, model_answer, explanation, notes, marks, difficulty,
-      subject_id, topic_id, has_tags, status, scoring_mode, source, source_ref, content_hash, import_batch_id, created_at, created_by, updated_at, updated_by, negative_mark, language)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      subject_id, topic_id, has_tags, status, scoring_mode, source, source_ref, content_hash, import_batch_id, created_at, created_by, updated_at, updated_by, negative_mark, language, inclusion)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     qid, q.type, q.stem, encOptions(q), nullableText(q.modelAnswer), nullableText(q.explanation), nullableText(q.notes), q.marks, q.difficulty,
     classes.subjects[0] ?? null, classes.topics[0] ?? null, classes.tags.length > 0, status, scoring, nullableText(q.source), nullableText(sourceRef),
-    q.hash, batchID, now, c.actor.userId, now, c.actor.userId, q.negativeMark, q.language),
+    q.hash, batchID, now, c.actor.userId, now, c.actor.userId, q.negativeMark, q.language, q.inclusion),
     ...classificationStatements(qid, classes),
   ];
 }
@@ -244,6 +247,7 @@ function snapshotOf(q: QuestionView): QuestionInput {
     explanation: q.explanation ?? "", notes: q.notes ?? "", marks: q.marks, negativeMark: q.negativeMark,
     difficulty: q.difficulty, subject: q.subjects.join("; "), topic: q.topics.join("; "),
     tags: q.tags.length ? q.tags.map((t) => t.name) : null, status: q.status, scoringMode: q.scoringMode, source: q.source ?? "", version: q.version,
+    inclusion: q.inclusion,
   };
 }
 
@@ -254,7 +258,7 @@ function mergePartial(q: QuestionView, values: QuestionInput): QuestionInput {
     options: values.options ?? current.options, modelAnswer: values.modelAnswer || current.modelAnswer, marks: values.marks || current.marks,
     negativeMark: values.negativeMark ?? current.negativeMark, difficulty: values.difficulty || current.difficulty,
     tags: values.tags ?? current.tags, subject: values.subject || current.subject, topic: values.topic || current.topic,
-    status: values.status || current.status,
+    status: values.status || current.status, inclusion: values.inclusion || current.inclusion,
   };
 }
 
@@ -264,6 +268,7 @@ export async function updateQuestion(c: Context, qid: string, input: unknown, pa
   if (inQ.version && inQ.version !== cur.version) throw versionConflict(cur);
   if (partial) inQ = mergePartial(cur, inQ);
   inQ.negativeMark ??= cur.negativeMark;
+  if (!trimSpace(inQ.inclusion)) inQ.inclusion = cur.inclusion;
   if (!trimSpace(inQ.language)) inQ.language = cur.language;
   const q = await validateBankInput(inQ);
   if (q.hash !== hash) {
@@ -276,10 +281,10 @@ export async function updateQuestion(c: Context, qid: string, input: unknown, pa
   try {
     const updated = await c.db.guarded(stmt(`UPDATE questions SET type = ?, stem = ?, options_json = ?, model_answer = ?, explanation = ?, notes = ?, marks = ?,
       difficulty = ?, subject_id = ?, topic_id = ?, has_tags = ?, status = ?, scoring_mode = ?, source = ?, content_hash = ?,
-      updated_at = ?, updated_by = ?, negative_mark = ?, language = ?, version = version + 1 WHERE id = ? AND version = ? AND deleted_at IS NULL`,
+      updated_at = ?, updated_by = ?, negative_mark = ?, language = ?, inclusion = ?, version = version + 1 WHERE id = ? AND version = ? AND deleted_at IS NULL`,
     q.type, q.stem, encOptions(q), nullableText(q.modelAnswer), nullableText(q.explanation), nullableText(q.notes), q.marks, q.difficulty,
     classes.subjects[0] ?? null, classes.topics[0] ?? null, classes.tags.length > 0, normStatus(inQ.status), normScoring(inQ.scoringMode),
-    nullableText(q.source), q.hash, now, uid, q.negativeMark, q.language, qid, cur.version),
+    nullableText(q.source), q.hash, now, uid, q.negativeMark, q.language, q.inclusion, qid, cur.version),
     stmt(`INSERT INTO question_versions(id, question_id, version_no, snapshot_json, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(question_id, version_no) DO NOTHING`, id(), qid, cur.version, JSON.stringify(snapshot), now, uid),
     ...kinds.map((kind) => stmt(`DELETE FROM question_${kind}s WHERE question_id = ?`, qid)),
@@ -345,7 +350,7 @@ async function restoreVersion(c: Context): Promise<QuestionView> {
   return updateQuestion(c, qid, { ...inQ, version: q.version, negativeMark: inQ.negativeMark ?? 0 }, false);
 }
 
-const bulkSchema = z.object({ ids: strings, action: text, subject: text, topic: text, tags: strings, difficulty: integer, marks: number, status: text });
+const bulkSchema = z.object({ ids: strings, action: text, subject: text, topic: text, tags: strings, difficulty: integer, marks: number, status: text, inclusion: text });
 async function bulkQuestions(c: Context): Promise<{ updated: number }> {
   const input = decode(bulkSchema, await c.body());
   if (!input.ids.length || input.ids.length > 500) throw invalid("ids", "Select 1 to 500 questions");
@@ -403,6 +408,12 @@ async function bulkQuestions(c: Context): Promise<{ updated: number }> {
       case "set_status":
         update("status = ?", normStatus(input.status));
         break;
+      case "set_inclusion": {
+        const inclusion = parseInclusion(input.inclusion);
+        if (!inclusion) throw invalid("inclusion", "Choose must include, preferred or optional");
+        update("inclusion = ?", inclusion);
+        break;
+      }
       case "delete":
         statements.push(stmt(`UPDATE questions SET deleted_at = ?, deleted_by = ?, version = version + 1 WHERE deleted_at IS NULL AND id ${inSet}`, now, uid, ...ids));
         break;
@@ -479,13 +490,17 @@ async function availability(c: Context) {
     }
   }
   const { sql, args } = generationFilters(filters, "q", c.now(), days);
-  const rows = await c.db.query(`SELECT q.type, q.difficulty, COUNT(*) AS n FROM questions q WHERE ${sql} GROUP BY q.type, q.difficulty`, ...args);
-  const result = { mcq: [0, 0, 0, 0, 0], descriptive: [0, 0, 0, 0, 0] };
+  const rows = await c.db.query(`SELECT q.type, q.difficulty, q.inclusion, COUNT(*) AS n FROM questions q WHERE ${sql}
+    GROUP BY q.type, q.difficulty, q.inclusion`, ...args);
+  const counts = () => ({ must_include: 0, preferred: 0, optional: 0 });
+  const result = { mcq: [0, 0, 0, 0, 0], descriptive: [0, 0, 0, 0, 0], inclusion: { mcq: counts(), descriptive: counts() } };
   for (const r of rows) {
     const index = num(r, "difficulty") - 1;
     if (index >= 0 && index < 5) {
-      const section = isMCQ(str(r, "type")) ? result.mcq : result.descriptive;
-      section[index] = (section[index] ?? 0) + num(r, "n");
+      const key = isMCQ(str(r, "type")) ? "mcq" : "descriptive";
+      result[key][index] = (result[key][index] ?? 0) + num(r, "n");
+      const inclusion = parseInclusion(str(r, "inclusion")) ?? "optional";
+      result.inclusion[key][inclusion] += num(r, "n");
     }
   }
   return result;

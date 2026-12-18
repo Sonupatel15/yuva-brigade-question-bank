@@ -11,9 +11,18 @@ export interface QFilter {
   language: string[];
   usage: string;
   sort: string;
+  inclusion: string;
 }
 
-export const emptyFilter: QFilter = { q: "", difficulty: [], subject: [], topic: [], tag: [], language: [], usage: "", sort: "" };
+/** Labels for the question bank's "Include in paper" column. */
+export const inclusionOptions = [
+  { value: "must_include", label: "Must include" },
+  { value: "preferred", label: "Preferred" },
+  { value: "optional", label: "Optional" },
+] as const;
+export const inclusionLabel = (value: string): string => inclusionOptions.find((o) => o.value === value)?.label ?? "Optional";
+
+export const emptyFilter: QFilter = { q: "", difficulty: [], subject: [], topic: [], tag: [], language: [], usage: "", sort: "", inclusion: "" };
 export function filterQuery(f: QFilter): Record<string, string | boolean> {
   return { ...f, difficulty: f.difficulty.join(","), subject: f.subject.join(","), topic: f.topic.join(","), tag: f.tag.join(","), language: f.language.join(",") };
 }
@@ -60,6 +69,10 @@ export function QuestionFilters({ value: f, onChange, showUsage = true }: { valu
         <LanguageFilter selected={f.language} onChange={(language) => set({ language })} />
       </div>
       <div className="row" style={{ marginTop: -8, marginBottom: 12 }}>
+        <select aria-label="Include in paper" value={f.inclusion} onChange={(e) => set({ inclusion: e.target.value })} style={{ width: "auto" }}>
+          <option value="">Any inclusion</option>
+          {inclusionOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+        </select>
         {showUsage ? (
           <>
             <select aria-label="Usage" value={f.usage} onChange={(e) => set({ usage: e.target.value })} style={{ width: "auto" }}>

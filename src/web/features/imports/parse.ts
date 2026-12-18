@@ -18,6 +18,7 @@ export interface MCQRow {
   tags: string;
   explanation: string;
   source: string;
+  inclusion: string;
 }
 
 export interface DescRow {
@@ -33,6 +34,7 @@ export interface DescRow {
   topic: string;
   tags: string;
   source: string;
+  inclusion: string;
 }
 
 export interface ParsedFile {
@@ -53,6 +55,8 @@ const aliases: Record<string, string> = {
   marks: "marks", "notes/comment": "notes", notes: "notes", comment: "notes", "notes / comment": "notes",
   subject: "subject", subjects: "subject", topic: "topic", topics: "topic", tags: "tags", explanation: "explanation", source: "source",
   "negative marks": "negativeMark", "negative mark": "negativeMark",
+  "include in paper": "inclusion", "include in question paper": "inclusion", inclusion: "inclusion",
+  "should be in paper": "inclusion", "should be in question paper": "inclusion", "should be there in the question paper": "inclusion",
 };
 
 function headerMap(header: string[]): Map<string, number> {
@@ -78,7 +82,7 @@ function rowsToObjects(rows: SheetRows, kind: "mcq" | "descriptive"): { mcq: MCQ
   rows.slice(1).forEach((r, idx) => {
     if (!r || r.every((c) => !c || !String(c).trim())) return;
     const base = { row: idx + 2, slNo: cell(r, "slNo"), question: cell(r, "question"), language: cell(r, "language"), difficulty: cell(r, "difficulty"), marks: cell(r, "marks"),
-      notes: cell(r, "notes"), subject: cell(r, "subject"), topic: cell(r, "topic"), tags: cell(r, "tags"), source: cell(r, "source") };
+      notes: cell(r, "notes"), subject: cell(r, "subject"), topic: cell(r, "topic"), tags: cell(r, "tags"), source: cell(r, "source"), inclusion: cell(r, "inclusion") };
     if (kind === "mcq") {
       if (unsupported.some(([, i]) => String(r[i] ?? "").trim())) {
         throw new Error(`MCQ row ${idx + 2}: only Option 1-6 (or A-F) are supported. Fix the file and upload it again.`);

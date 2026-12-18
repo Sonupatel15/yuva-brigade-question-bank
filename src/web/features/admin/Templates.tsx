@@ -3,9 +3,11 @@ import {
   artworkNames, artworkPositions, artworkSlots, paperBranding, watermarkDefaults, watermarkLimits, yuvaArtwork,
   type ArtworkSettings, type ArtworkSlot,
 } from "../../../shared/paper-branding";
-import { paperDisplayOptions } from "../../../shared/paper-layout";
+import { designPresets, normaliseDesign, type TemplateDesign } from "../../../shared/paper-design";
+import { fillAnswerLines, pageSizeNames, pageSizes, paperDisplayOptions } from "../../../shared/paper-layout";
 import { Icon } from "../../components/icons";
 import { Button, Check, Empty, ErrorState, Loading, PageHead, SelectField, TextField, useUi } from "../../components/ui";
+import type { ReactNode } from "react";
 import { errorMessage, get, patch, post, put } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
 import type { RenderModel, Template, TemplateSettings } from "../../lib/types";
@@ -31,9 +33,31 @@ const sampleModel = (t: Template): RenderModel => ({
       { number: 1, text: "Where was Shivaji Maharaj crowned Chhatrapati in 1674?", marks: 1, options: [{ label: "A", text: "Pratapgad" }, { label: "B", text: "Raigad" }, { label: "C", text: "Sinhagad" }, { label: "D", text: "Purandar" }] },
       { number: 2, text: "Which two leaders were members of the Lal-Bal-Pal trio?", marks: 1, multi: true, options: [{ label: "A", text: "Lala Lajpat Rai" }, { label: "B", text: "Gopal Krishna Gokhale" }, { label: "C", text: "Bipin Chandra Pal" }, { label: "D", text: "Dadabhai Naoroji" }] },
     ] },
-    { key: "descriptive", title: "Section B - Descriptive Questions", instructions: t.settings.display.descriptiveInstructions === false ? "" : t.settings.sectionBInstructions.trim(), totalMarks: 10, items: [{ number: 3, text: "Write a note on the Cellular Jail in Port Blair.", marks: 10 }] },
+    { key: "descriptive", title: "Section B - Descriptive Questions", instructions: t.settings.display.descriptiveInstructions === false ? "" : t.settings.sectionBInstructions.trim(), totalMarks: 10, items: [
+      { number: 3, text: "Write a note on the Cellular Jail in Port Blair.", marks: 5, pageBreakBefore: true, answerLines: sampleLines(t) },
+      { number: 4, text: "Explain two causes of the Revolt of 1857.", marks: 5, pageBreakBefore: true, answerLines: sampleLines(t) },
+    ] },
   ],
 });
+// Preview a short answer area so the sample stays readable; the real paper fills the sheet.
+const sampleLines = (t: Template): number => Math.min(6, fillAnswerLines({ pageSize: t.settings.pageSize, fontSize: t.settings.fontSize, margin: 50, perPage: 1, stemChars: 60 }));
+
+const designOptions: Array<{ key: Exclude<keyof TemplateDesign, "preset" | "accentColor" | "examinerBox">; label: string; options: Array<[string, string]> }> = [
+  { key: "fontFamily", label: "Font", options: [["serif", "Serif (traditional)"], ["sans", "Sans-serif (modern)"]] },
+  { key: "lineSpacing", label: "Line spacing", options: [["1", "Single"], ["1.15", "1.15"], ["1.5", "1.5"]] },
+  { key: "margins", label: "Page margins", options: [["narrow", "Narrow"], ["normal", "Normal"], ["wide", "Wide"]] },
+  { key: "pageBorder", label: "Page border", options: [["none", "None"], ["single", "Single line"], ["double", "Double line"]] },
+  { key: "headerAlign", label: "Header alignment", options: [["centre", "Centred"], ["left", "Left"]] },
+  { key: "sectionStyle", label: "Section headings", options: [["plain", "Plain"], ["underline", "Underlined"], ["band", "Shaded band"], ["boxed", "Boxed"]] },
+  { key: "numbering", label: "Question numbering", options: [["dot", "1."], ["q", "Q1."], ["paren", "(1)"]] },
+  { key: "optionLabels", label: "Option labels", options: [["upper", "A, B, C"], ["lower", "a, b, c"], ["roman", "i, ii, iii"], ["number", "1, 2, 3"]] },
+  { key: "answerLineStyle", label: "Answer lines", options: [["solid", "Solid lines"], ["dotted", "Dotted lines"], ["box", "Boxed area"]] },
+  { key: "candidateStyle", label: "Candidate details", options: [["lines", "Fill-in lines"], ["table", "Bordered table"]] },
+];
+
+function Group({ title, open, children }: { title: string; open?: boolean; children: ReactNode }): JSX.Element {
+  return <details className="template-group" open={open}><summary>{title}</summary><div className="group-body">{children}</div></details>;
+}
 
 /** Branding templates (spec 4.4). */
 export function Templates(): JSX.Element {
@@ -60,6 +84,8 @@ export function Templates(): JSX.Element {
   if (!list) return <Loading />;
   const s = sel?.settings;
   const setS = (p: Partial<TemplateSettings>): void => setSel((cur) => (cur ? { ...cur, settings: { ...cur.settings, ...p } } : cur));
+  const design = normaliseDesign(s?.design);
+  const setDesign = (p: Partial<TemplateDesign>): void => setS({ design: { ...design, preset: "custom", ...p } });
   const setArtwork = (slot: ArtworkSlot, update: NonNullable<ArtworkSettings[ArtworkSlot]>): void => setSel((cur) => {
     if (!cur) return cur;
     const artwork = cur.settings.artwork;
@@ -172,6 +198,7 @@ export function Templates(): JSX.Element {
             <fieldset disabled={!canEdit} style={{ border: 0, padding: 0, margin: 0 }}>
               <TextField label="Template name" value={sel.name} onChange={(v) => setSel({ ...sel, name: v })} />
               {isAdmin ? <Check label="Platform default" checked={sel.isDefault} disabled={list.some((item) => item.id === sel.id && item.isDefault)} onChange={(v) => setSel({ ...sel, isDefault: v })} /> : null}
+              <Group title="Branding and header" open>
               <TextField label="Institution name" value={s.institution} onChange={(v) => setS({ institution: v })} />
               <TextField label="Address" value={s.address} onChange={(v) => setS({ address: v })} />
               <TextField label="Extra header lines (one per line)" multiline rows={2} value={s.headerLines.join("\n")} onChange={(v) => setS({ headerLines: v.split("\n").filter((x) => x.trim()) })} />
@@ -223,7 +250,35 @@ export function Templates(): JSX.Element {
               </div>
               <SelectField label="Header image size" value={String(s.logoScale ?? 100)} onChange={(v) => setS({ logoScale: Number(v) })}
                 options={[50, 75, 100, 125].map((n) => ({ value: String(n), label: `${n}%` }))} hint="Applies to the header images without stretching them." />
-              <h3>Instructions</h3>
+              </Group>
+              <Group title="Design" open>
+                <p className="small muted">Pick a ready-made design, then adjust any option. The preview updates as you change it.</p>
+                <div className="preset-grid" role="group" aria-label="Design presets">
+                  {designPresets.map((preset) => (
+                    <button key={preset.id} type="button" className="preset-card" aria-pressed={design.preset === preset.id}
+                      onClick={() => setS({ design: { preset: preset.id, ...preset.design } })}>
+                      <span className="swatch" style={{ background: preset.design.accentColor }} />
+                      <strong>{preset.name}</strong>
+                      <span>{preset.description}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="grid cols-2 align-end">
+                  <label className="field color-field">
+                    <span className="label">Accent colour</span>
+                    <span className="row" style={{ gap: 8 }}>
+                      <input type="color" value={design.accentColor} onChange={(e) => setDesign({ accentColor: e.target.value })} aria-label="Accent colour" />
+                      <span className="small muted mono">{design.accentColor}</span>
+                    </span>
+                  </label>
+                  {designOptions.map(({ key, label, options }) => (
+                    <SelectField key={key} label={label} value={design[key]} onChange={(v) => setDesign({ [key]: v } as Partial<TemplateDesign>)}
+                      options={options.map(([value, text]) => ({ value, label: text }))} />
+                  ))}
+                </div>
+                <Check label="Add a “For examiner use” marks table at the end of the paper" checked={design.examinerBox} onChange={(examinerBox) => setDesign({ examinerBox })} />
+              </Group>
+              <Group title="Instructions">
               {([["generalInstructions", "instructions", "General instructions"], ["mcqInstructions", "sectionAInstructions", "MCQ instructions"],
                 ["descriptiveInstructions", "sectionBInstructions", "Descriptive instructions"]] as const).map(([key, field, label]) => (
                 <div key={key}>
@@ -232,11 +287,13 @@ export function Templates(): JSX.Element {
                   {s.display[key] !== false ? <TextField label={label} multiline rows={2} value={s[field]} onChange={(v) => setS({ [field]: v })} /> : null}
                 </div>
               ))}
+              </Group>
+              <Group title="Page and layout">
               <h3>Footer</h3>
               <TextField label="Footer text" value={s.footer} onChange={(v) => setS({ footer: v })}
                 hint="Appears over the footer image when one is present. A paper can override this text." />
               <div className="grid cols-3">
-                <SelectField label="Page size" value={s.pageSize} onChange={(v) => setS({ pageSize: v })} options={[{ value: "A4", label: "A4" }, { value: "Letter", label: "Letter" }]} />
+                <SelectField label="Page size" value={s.pageSize} onChange={(v) => setS({ pageSize: v })} options={pageSizeNames.map((name) => ({ value: name, label: pageSizes[name].label }))} />
                 <TextField label="Font size (pt)" type="number" min={9} max={16} value={String(s.fontSize)} onChange={(v) => setS({ fontSize: Number(v) || 11 })} />
                 <SelectField label="Option layout" value={s.optionLayout} onChange={(v) => setS({ optionLayout: v })} options={[{ value: "vertical", label: "Vertical list" }, { value: "grid", label: "2 x 2 grid" }]} />
               </div>
@@ -248,12 +305,15 @@ export function Templates(): JSX.Element {
               </div>
               <Check label="Show marks per question" checked={s.showMarks} onChange={(v) => setS({ showMarks: v })} />
               <Check label="Page numbers" checked={s.pageNumbers} onChange={(v) => setS({ pageNumbers: v })} />
+              </Group>
+              <Group title="Answer key">
               <Check label="Show explanations in the answer key" checked={s.showExplanationsInKey} onChange={(v) => setS({ showExplanationsInKey: v })} />
               <Check label="Show internal notes in the answer key" checked={s.showNotesInKey} onChange={(v) => setS({ showNotesInKey: v })} />
+              </Group>
             </fieldset>
             {canEdit ? <div className="row end"><Button variant="primary" busy={busy} onClick={() => void save()}>Save template</Button></div> : null}
           </section>
-          <section>
+          <section className="template-preview">
             <h2>Preview</h2>
             <PaperPreview model={sampleModel(sel)} onMoveWatermark={canEdit ? (slot, x, y) => setArtwork(slot, { x, y }) : undefined} />
           </section>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { answerLinesError, maxPaperFooterLength, startingAnswerLines, validAnswerLines } from "../../../shared/paper-layout";
+import { defaultAnswerLayout, maxPaperFooterLength, pageSizeNames, pageSizes, startingAnswerLines, type PageSize } from "../../../shared/paper-layout";
 import { Badge, Button, Check, Difficulty, Field, FormError, HelpTip, PageHead, Pagination, Segmented, SelectField, TextField, useUi } from "../../components/ui";
 import { ApiError, errorMessage, get, post } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
@@ -11,7 +11,7 @@ import type { Availability, Paper, PaperDetails, Question, Template } from "../.
 import { QuestionPicker } from "../questions/QuestionPicker";
 import { FilterChecks, LanguageFilter } from "../questions/filters";
 import { ShareAfterSave } from "../admin/Sharing";
-import { AnswerLineFields } from "./AnswerLineFields";
+import { AnswerSpaceFields, answerSpaceError, answerSpacePayload, answerSpaceSummary, type AnswerSpaceDraft } from "./AnswerLineFields";
 
 const DEFAULT_TABLE: Record<string, number[]> = {
   "1": [50, 30, 15, 5, 0], "2": [30, 35, 20, 10, 5], "3": [10, 20, 40, 20, 10], "4": [5, 10, 20, 35, 30], "5": [0, 5, 15, 30, 50],
@@ -53,8 +53,10 @@ interface Config {
   useNegativeMarking: boolean;
   negativeMarkMode: "absolute" | "percentage" | "question";
   negativeMarkOverride: string;
-  includeAnswerLines: boolean;
-  answerLines: string;
+  answerSpace: AnswerSpaceDraft;
+  pageSize: PageSize | "";
+  useInclusion: boolean;
+  inclusionPercent: string;
   sets: number;
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
@@ -65,6 +67,9 @@ interface Config {
 
 type Blueprint = { id: string; name: string; config: Partial<Omit<Config, "marksOverride">> & {
   marksOverride?: { mcq: string | number; descriptive: string | number };
+  /** Blueprints saved before answer layouts existed. */
+  includeAnswerLines?: boolean;
+  answerLines?: string;
 } };
 
 const initial: Config = {
@@ -80,8 +85,10 @@ const initial: Config = {
   useNegativeMarking: false,
   negativeMarkMode: "absolute",
   negativeMarkOverride: "0",
-  includeAnswerLines: false,
-  answerLines: String(startingAnswerLines),
+  answerSpace: { lines: defaultAnswerLayout.lines, perPage: defaultAnswerLayout.perPage, linesPerQuestion: String(startingAnswerLines) },
+  pageSize: "",
+  useInclusion: false,
+  inclusionPercent: "30",
   sets: 1,
   shuffleQuestions: true,
   shuffleOptions: true,
@@ -168,7 +175,14 @@ export function PaperWizard(): JSX.Element {
       : c.negativeMarkMode === "absolute" && knownMinMarks !== undefined && deductionAmount > knownMinMarks
         ? `The deduction cannot exceed ${fmtMarks(knownMinMarks)} marks, the lowest known marks per MCQ.` : undefined;
   const markingError = invalidMCQMarks || invalidDescMarks ? marksError : deductionError;
-  const lineError = c.includeAnswerLines && !validAnswerLines(c.answerLines) ? answerLinesError : undefined;
+  const lineError = answerSpaceError(c.answerSpace);
+  const inclusionPercent = Number(c.inclusionPercent);
+  const inclusionError = c.useInclusion && (!/^\d+$/.test(c.inclusionPercent.trim()) || inclusionPercent < 1 || inclusionPercent > 100)
+    ? "Enter a whole percentage from 1 to 100." : undefined;
+  const selectedTemplate = templates.find((t) => t.id === c.templateId);
+  const effectivePageSize: PageSize = c.pageSize || selectedTemplate?.settings.pageSize || "A4";
+  const mustAvailable = avail?.inclusion ? { mcq: avail.inclusion.mcq.must_include, descriptive: avail.inclusion.descriptive.must_include,
+    preferredMcq: avail.inclusion.mcq.preferred, preferredDescriptive: avail.inclusion.descriptive.preferred } : undefined;
   const deductionSummary = !c.useNegativeMarking ? "Off (0 marks)"
     : c.negativeMarkMode === "question" ? "Use the question bank’s deductions"
       : c.negativeMarkMode === "percentage" ? `${fmtMarks(deductionAmount)}% of each MCQ’s marks`
@@ -202,7 +216,10 @@ export function PaperWizard(): JSX.Element {
     pinnedQuestionIds: c.selectionMode === "auto" ? [] : Array.from(pinned.keys()),
     mcqCount: c.selectionMode === "manual" ? pinnedMCQ.length : c.mcqCount,
     descriptiveCount: c.selectionMode === "manual" ? pinnedDesc.length : c.descriptiveCount,
-    answerLines: c.includeAnswerLines ? Number(c.answerLines) : 0,
+    answerLines: c.answerSpace.lines ? Number(c.answerSpace.linesPerQuestion) || startingAnswerLines : 0,
+    answerLayout: answerSpacePayload(c.answerSpace),
+    ...(c.pageSize ? { pageSize: c.pageSize } : {}),
+    inclusion: c.useInclusion && c.selectionMode !== "manual" ? { enabled: true, percent: inclusionPercent } : null,
     difficultyMode: c.difficultyMode,
     level: c.level,
     custom: c.custom,
@@ -233,6 +250,7 @@ export function PaperWizard(): JSX.Element {
   const canNext = (): string => {
     if ((step === 1 || step >= 3) && markingError) return markingError;
     if ((step === 1 || step >= 3) && lineError) return lineError;
+    if ((step === 1 || step >= 3) && inclusionError) return inclusionError;
     if (step === 1 && c.selectionMode !== "manual" && c.mcqCount + c.descriptiveCount === 0) return "At least one count must be above 0";
     if (step === 1 && c.selectionMode !== "manual" && c.difficultyMode === "custom") {
       const sm = Object.values(c.custom.mcq).reduce((a, b) => a + b, 0);
@@ -256,6 +274,32 @@ export function PaperWizard(): JSX.Element {
     </tr>
   );
 
+  const nav = (where: "top" | "bottom"): JSX.Element => (
+    <div className={`row between wizard-nav wizard-nav-${where}`}>
+      <Button onClick={() => {
+        if (step === 0) navigate("/papers");
+        else setStep(quickReview ? 1 : step - 1);
+        setQuickReview(false);
+        if (where === "bottom") window.scrollTo(0, 0);
+      }}>{step === 0 ? "Cancel" : "Back"}</Button>
+      <div className="row wizard-nav-actions">
+        {canNext() && where === "top" ? <span className="small wizard-error" role="alert">{canNext()}</span> : null}
+        {step === 4 && where === "top" ? <ShareAfterSave checked={shareAfterSave} onChange={setShareAfterSave} /> : null}
+        {step === 1 && c.selectionMode === "auto" && c.filters === initial.filters ? (
+          <Button disabled={!!canNext()} onClick={() => { setQuickReview(true); setStep(4); }}>Review with default scope</Button>
+        ) : null}
+        {step < 4 ? (
+          <Button variant="primary" disabled={!!canNext()} onClick={() => {
+            setStep(step + 1);
+            if (where === "bottom") window.scrollTo(0, 0);
+          }}>Next</Button>
+        ) : (
+          <Button variant="primary" busy={busy} disabled={!!markingError || !!lineError || !!inclusionError} onClick={() => void generate()}>Generate paper</Button>
+        )}
+      </div>
+    </div>
+  );
+
   return (
     <>
       <PageHead crumbs={<><Link to="/papers">Question papers</Link> / New paper</>} title="Create a question paper" />
@@ -271,25 +315,7 @@ export function PaperWizard(): JSX.Element {
           </button>
         ))}
       </nav>
-      <div className="row between wizard-nav">
-        <Button onClick={() => {
-          if (step === 0) navigate("/papers");
-          else setStep(quickReview ? 1 : step - 1);
-          setQuickReview(false);
-        }}>{step === 0 ? "Cancel" : "Back"}</Button>
-        <div className="row">
-          {canNext() ? <span className="small" style={{ color: "var(--danger)" }}>{canNext()}</span> : null}
-          {step === 4 ? <ShareAfterSave checked={shareAfterSave} onChange={setShareAfterSave} /> : null}
-          {step === 1 && c.selectionMode === "auto" && c.filters === initial.filters ? (
-            <Button disabled={!!canNext()} onClick={() => { setQuickReview(true); setStep(4); }}>Review with default scope</Button>
-          ) : null}
-          {step < 4 ? (
-            <Button variant="primary" disabled={!!canNext()} onClick={() => setStep(step + 1)}>Next</Button>
-          ) : (
-            <Button variant="primary" busy={busy} disabled={!!markingError || !!lineError} onClick={() => void generate()}>Generate paper</Button>
-          )}
-        </div>
-      </div>
+      {nav("top")}
 
       {step === 0 ? (
         <section className="card">
@@ -303,13 +329,16 @@ export function PaperWizard(): JSX.Element {
             <TextField label="Duration (minutes)" type="number" min={0} value={String(c.details.durationMinutes)} onChange={(v) => setD({ durationMinutes: Number(v) || 0 })} />
           </div>
           <TextField label="Additional instructions (optional)" multiline rows={3} value={c.details.instructions} onChange={(v) => setD({ instructions: v })} hint="Printed after the template's general instructions." />
-          <div className="grid cols-3">
+          <div className="grid cols-4 align-end">
             <SelectField label="Template" value={c.templateId} onChange={(v) => set({ templateId: v })} options={templates.map((t) => ({ value: t.id, label: t.name + (t.isPersonalDefault ? " (my default)" : t.isDefault ? " (platform default)" : "") }))} />
             <SelectField label="Number of sets" value={String(c.sets)} onChange={(v) => set({ sets: Number(v) })}
               options={[1, 2, 3, 4, 5].map((n) => ({ value: String(n), label: n === 1 ? "1 (Set A)" : `${n} (Sets A-${"ABCDE"[n - 1]})` }))} hint="All sets contain the same questions and have their own answer key." />
             <SelectField label={c.sets > 1 ? "Set A question order" : "Question order"} value={c.selectionMode === "manual" ? "as_picked" : c.order}
               disabled={c.selectionMode === "manual"} onChange={(v) => set({ order: v })}
               options={[{ value: "difficulty", label: "Easy first, then by topic" }, { value: "random", label: "Random order" }, { value: "as_picked", label: "As picked (manual)" }]} />
+            <SelectField label="Page size" value={c.pageSize} onChange={(v) => set({ pageSize: v })}
+              options={[{ value: "", label: `Template default (${selectedTemplate?.settings.pageSize ?? "A4"})` },
+                ...pageSizeNames.map((name) => ({ value: name, label: pageSizes[name].label }))]} />
           </div>
           <TextField label="Footer text (optional)" maxLength={maxPaperFooterLength} value={c.details.footerText ?? ""}
             onChange={(v) => setD({ footerText: v })} hint="Leave blank to use the template’s footer text. Text appears over the footer image when one is present." />
@@ -349,8 +378,12 @@ export function PaperWizard(): JSX.Element {
                   useNegativeMarking: b.config.useNegativeMarking ?? true,
                   negativeMarkMode: b.config.negativeMarkMode ?? (b.config.negativeMarkOverride ? "absolute" : "question"),
                   negativeMarkOverride: b.config.negativeMarkOverride || "0",
-                  includeAnswerLines: b.config.includeAnswerLines ?? false,
-                  answerLines: b.config.answerLines ?? initial.answerLines,
+                  answerSpace: b.config.answerSpace ?? (b.config.includeAnswerLines !== undefined
+                    ? { lines: b.config.includeAnswerLines, perPage: 0, linesPerQuestion: b.config.answerLines ?? String(startingAnswerLines) }
+                    : initial.answerSpace),
+                  pageSize: b.config.pageSize ?? "",
+                  useInclusion: b.config.useInclusion ?? false,
+                  inclusionPercent: b.config.inclusionPercent ?? initial.inclusionPercent,
                 }));
               }}>
                 <option value="">Choose...</option>
@@ -394,8 +427,28 @@ export function PaperWizard(): JSX.Element {
             </>
           ) : null}
           <h3>Descriptive answer space</h3>
-          <AnswerLineFields enabled={c.includeAnswerLines} count={c.answerLines} error={lineError}
-            onToggle={(includeAnswerLines) => set({ includeAnswerLines })} onCount={(answerLines) => set({ answerLines })} />
+          <AnswerSpaceFields value={c.answerSpace} onChange={(answerSpace) => set({ answerSpace })} pageSize={effectivePageSize}
+            fontSize={selectedTemplate?.settings.fontSize} design={selectedTemplate?.settings.design} />
+          {c.selectionMode !== "manual" ? <>
+            <div className="row help-row">
+              <h3>Must-include questions</h3>
+              <HelpTip topic="Must-include questions">Questions marked "Must include" in the question bank are picked first, up to this share of each section. If there are not enough, "Preferred" questions fill the gap, then any other question. Difficulty targets still apply.</HelpTip>
+            </div>
+            <Check label="Prioritise must-include questions" checked={c.useInclusion} onChange={(useInclusion) => set({ useInclusion })} />
+            {c.useInclusion ? (
+              <div className="grid cols-2 align-end">
+                <TextField label="Share of each section (%)" type="number" min={1} max={100} value={c.inclusionPercent}
+                  onChange={(inclusionPercent) => set({ inclusionPercent })} error={inclusionError}
+                  hint={!inclusionError ? `About ${Math.ceil(c.mcqCount * inclusionPercent / 100)} MCQs and ${Math.ceil(c.descriptiveCount * inclusionPercent / 100)} descriptive questions.` : undefined} />
+                {mustAvailable ? (
+                  <p className="small muted">
+                    In the current scope: {mustAvailable.mcq} must-include and {mustAvailable.preferredMcq} preferred MCQs;{" "}
+                    {mustAvailable.descriptive} must-include and {mustAvailable.preferredDescriptive} preferred descriptive questions.
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+          </> : null}
           <div className="row help-row">
             <h3>Marking</h3>
             <HelpTip topic="Paper marking">These settings apply to this paper, not the question bank. Negative marking applies only to wrong MCQ answers; unanswered questions lose no marks.</HelpTip>
@@ -507,7 +560,7 @@ export function PaperWizard(): JSX.Element {
       {step === 4 ? (
         <section className="card">
           <h2>Review</h2>
-          <dl className="kv">
+          <dl className="kv kv-2col">
             <dt>Title</dt><dd>{c.details.title.trim() || "Not set"}</dd>
             <dt>Mode</dt><dd>{c.selectionMode}</dd>
             <dt>Questions</dt>
@@ -518,7 +571,9 @@ export function PaperWizard(): JSX.Element {
             {c.sets > 1 ? <><dt>Shuffle in later sets</dt><dd>{[c.shuffleQuestions && "Question order", c.shuffleOptions && "Answer options"].filter(Boolean).join(" and ") || "None"}</dd></> : null}
             <dt>Marks per question</dt><dd>{c.useMarksOverride ? `MCQ: ${mcqMarks || "original"}; descriptive: ${descMarks || "original"}` : "Use original marks"}</dd>
             <dt>Negative marking</dt><dd>{deductionSummary}</dd>
-            <dt>Descriptive answer lines</dt><dd>{c.includeAnswerLines ? `${c.answerLines} per question` : "None (use separate answer sheets)"}</dd>
+            <dt>Descriptive answer space</dt><dd>{answerSpaceSummary(c.answerSpace)}</dd>
+            <dt>Page size</dt><dd>{pageSizes[effectivePageSize].label}</dd>
+            {c.selectionMode !== "manual" ? <><dt>Must-include questions</dt><dd>{c.useInclusion ? `Up to ${c.inclusionPercent}% of each section` : "Not prioritised"}</dd></> : null}
             <dt>Template</dt><dd>{templates.find((t) => t.id === c.templateId)?.name ?? "Default"}</dd>
             {c.details.footerText?.trim() ? <><dt>Footer text</dt><dd>{c.details.footerText.trim()}</dd></> : null}
             {totalMarksEstimate !== undefined ? (<><dt>Total marks</dt><dd>{fmtMarks(totalMarksEstimate)}</dd></>) : null}
@@ -548,6 +603,7 @@ export function PaperWizard(): JSX.Element {
         </section>
       ) : null}
 
+      {nav("bottom")}
     </>
   );
 }

@@ -6,12 +6,14 @@ import {
 import { getQuestion, questionsByIds, updateQuestion, validateQuestionInput, type QuestionView } from "../question-bank/index.ts";
 import { sharedWhere, staffAccess, type StaffAccess } from "../sharing.ts";
 import {
-  answerLinesSchema, classificationMatch, compare, detailsSchema, distribute, flag, generateSchema, groupTypes, identity,
-  insufficientQuestions, int, isMCQ, levels, newSeed, normaliseGenerate, paperCandidates, PaperRandom,
-  round2, sectionOf, select, text, texts, type GenerateInput, type PaperDetails, type Section,
+  answerLayoutSchema, answerLinesSchema, classificationMatch, compare, detailsSchema, distribute, flag, generateSchema, groupTypes, identity,
+  insufficientQuestions, int, isMCQ, levels, newSeed, normaliseGenerate, paperCandidates, PaperRandom, pageSizeSchema,
+  round2, sectionOf, selectWithInclusion, text, texts, type GenerateInput, type PaperDetails, type Section,
 } from "./generator.ts";
 import { isAdmin, loadTemplate, personalTemplateId, registerTemplates, templateFromRow } from "./templates.ts";
 import { paperBranding } from "../../shared/paper-branding.ts";
+import { formatOptionLabel, lineSpacingFactor, marginPoints } from "../../shared/paper-design.ts";
+import { answerLayoutFrom, fillAnswerLines, isPageSize, type AnswerLayout } from "../../shared/paper-layout.ts";
 
 type Option = { text: string; correct: boolean };
 export interface PaperItem {
@@ -44,6 +46,8 @@ export interface PaperView extends StaffAccess {
   details: PaperDetails;
   templateId: string;
   answerLines?: number;
+  answerLayout?: AnswerLayout;
+  pageSize?: string;
   selectionMode: string;
   config?: Partial<GenerateInput>;
   seed: number;
@@ -83,7 +87,8 @@ function paperFromRow(row: Row, access: StaffAccess = emptyAccess): PaperView {
   return {
     ...access, id: str(row, "id"), publicId: str(row, "public_id"), title: str(row, "title"),
     details: { ...detailsSchema.parse({}), ...json<Partial<PaperDetails>>(row, "details_json", {}) },
-    templateId: str(row, "template_id"), answerLines: config?.answerLines, selectionMode: str(row, "selection_mode"), config, seed: num(row, "seed"),
+    templateId: str(row, "template_id"), answerLines: config?.answerLines,
+    answerLayout: config?.answerLayout ? answerLayoutFrom(config) : undefined, pageSize: config?.pageSize, selectionMode: str(row, "selection_mode"), config, seed: num(row, "seed"),
     status: str(row, "status"), revision: num(row, "revision"), parentPaperId: str(row, "parent_paper_id") || undefined,
     totalMarks: num(row, "total_marks"), negativeMarkOverride: row.negative_mark_override == null ? undefined : num(row, "negative_mark_override"),
     mcqCount: num(row, "mcq_count"), descriptiveCount: num(row, "descriptive_count"),
@@ -227,7 +232,8 @@ async function generatePaper(c: Context, input: GenerateInput) {
         : distribute(count, settings.difficultyTable[config.level] ?? []);
       const anchors = levels.map((d) => chosen[section].filter((q) => q.difficulty === d).length);
       const candidates = await paperCandidates(c, section, config.filters, config.excludeUsedWithinDays, seen);
-      const result = select(label, count, targets, anchors, candidates, rng);
+      const pinnedMust = chosen[section].filter((q) => q.inclusion === "must_include").length;
+      const result = selectWithInclusion(label, count, targets, anchors, candidates, rng, config.inclusion, pinnedMust);
       if ("shortfall" in result) shortfalls.push(result.shortfall);
       else {
         picks[section] = result.picked;
@@ -251,6 +257,7 @@ async function generatePaper(c: Context, input: GenerateInput) {
       questions.sort((a, b) => a.difficulty - b.difficulty ||
         compare(a.topicName?.toLowerCase() ?? "~", b.topicName?.toLowerCase() ?? "~"));
     }
+    if (config.answerLayout) config.answerLines = config.answerLayout.lines ? config.answerLayout.linesPerQuestion : 0;
     return questions.map((q, index) => snapshotItem(q, index + 1, seen.has(q.id), config.answerLines, config));
   });
   if (!items.length) throw invalid("mcqCount", "The paper needs at least one question");
@@ -623,7 +630,8 @@ async function copyPaper(c: Context, key: string, revise: boolean) {
   return getPaper(c, newId);
 }
 
-async function updateDetails(c: Context, paperId: string, { details, templateId: template, answerLines }: z.output<typeof detailsInput>) {
+async function updateDetails(c: Context, paperId: string, { details, templateId: template, answerLines: lines, answerLayout, pageSize }: z.output<typeof detailsInput>) {
+  const answerLines = answerLayout ? (answerLayout.lines ? answerLayout.linesPerQuestion : 0) : lines;
   const { paper } = await editablePaper(c, paperId);
   details.title = details.title.trim();
   details.examName = details.examName.trim();
@@ -639,7 +647,12 @@ async function updateDetails(c: Context, paperId: string, { details, templateId:
     config_json = CASE WHEN ? IS NULL THEN config_json ELSE json_set(COALESCE(config_json, '{}'), '$.answerLines', ?) END,
     version = version + 1 WHERE id = ? AND version = ? AND deleted_at IS NULL`,
   title, JSON.stringify(details), templateId, now, c.actor.userId, answerLines ?? null, answerLines ?? null, paperId, paper.version),
-  ...layout, c.audit("papers.edit", "paper", paperId, paper.details, { ...details, answerLines }));
+  ...layout,
+  ...(answerLayout ? [stmt("UPDATE papers SET config_json = json_set(COALESCE(config_json, '{}'), '$.answerLayout', json(?)) WHERE id = ?",
+    JSON.stringify(answerLayout), paperId)] : []),
+  ...(pageSize !== undefined ? [stmt(`UPDATE papers SET config_json = CASE WHEN ? = '' THEN json_remove(COALESCE(config_json, '{}'), '$.pageSize')
+    ELSE json_set(COALESCE(config_json, '{}'), '$.pageSize', ?) END WHERE id = ?`, pageSize, pageSize, paperId)] : []),
+  c.audit("papers.edit", "paper", paperId, paper.details, { ...details, answerLines, answerLayout, pageSize }));
   if (!updated) throw conflict("This paper changed while you were editing it. Reload and try again.");
   return getPaper(c, paperId);
 }
@@ -647,7 +660,7 @@ async function updateDetails(c: Context, paperId: string, { details, templateId:
 type RenderAnswer = { labels?: string[]; text: string; explanation?: string; notes?: string };
 type RenderItem = {
   number: number; text: string; marks: number; negativeMark?: number; multi?: boolean;
-  options?: { label: string; text: string }[]; answerLines?: number; answer?: RenderAnswer;
+  options?: { label: string; text: string }[]; answerLines?: number; answerSpace?: number; pageBreakBefore?: boolean; answer?: RenderAnswer;
 };
 
 async function renderPaper(c: Context, paperId: string, setCode: string, kind: string) {
@@ -659,6 +672,11 @@ async function renderPaper(c: Context, paperId: string, setCode: string, kind: s
   const items = new Map((await paperItems(c, paperId)).map((item) => [item.id, item]));
   const template = templateFromRow(await loadTemplate(c, paper.templateId));
   const settings = template.settings;
+  const design = settings.design;
+  const pageSize = isPageSize(paper.config?.pageSize) ? paper.config.pageSize : settings.pageSize;
+  // Papers made before answer layouts existed keep their per-question line counts.
+  const layout = paper.config?.answerLayout ? answerLayoutFrom(paper.config) : undefined;
+  const margin = marginPoints(design.margins);
   let number = 0;
   const section = (section: Section, title: string, instructions: string, keys: string[]) => {
     const rendered: RenderItem[] = [];
@@ -677,7 +695,7 @@ async function renderPaper(c: Context, paperId: string, setCode: string, kind: s
         const labels: string[] = [];
         const texts: string[] = [];
         r.options = positions?.length ? positions.map((original, i) => {
-          const label = String.fromCharCode(65 + i);
+          const label = formatOptionLabel(i, design.optionLabels);
           const option = options[original]!;
           if (option.correct && kind === "answer_key") {
             labels.push(label);
@@ -687,7 +705,25 @@ async function renderPaper(c: Context, paperId: string, setCode: string, kind: s
         }) : undefined;
         answer = { labels: labels.length ? labels : undefined, text: texts.join("; ") };
       } else {
-        if (kind === "question_paper") r.answerLines = (paper.config?.answerLines ?? item.answerLines) || undefined;
+        if (kind === "question_paper") {
+          if (!layout) r.answerLines = (paper.config?.answerLines ?? item.answerLines) || undefined;
+          else if (layout.perPage === 0) {
+            if (layout.lines) r.answerLines = layout.linesPerQuestion;
+            else r.answerSpace = layout.linesPerQuestion;
+          } else {
+            const index = rendered.length;
+            r.pageBreakBefore = index % layout.perPage === 0 || undefined;
+            // The first sheet of the section also holds its heading and instructions.
+            const firstSheet = index < layout.perPage;
+            const count = fillAnswerLines({
+              pageSize, fontSize: settings.fontSize, margin, lineSpacing: lineSpacingFactor(design.lineSpacing), perPage: layout.perPage,
+              stemChars: item.stem.length + 12, headingLines: firstSheet ? 2 + Math.ceil(instructions.length / 90) / layout.perPage : 0,
+              footerReserve: template.footerArtworkUrl || settings.letterhead === "yuva-brigade" ? 90 : 24,
+            });
+            if (layout.lines) r.answerLines = count;
+            else r.answerSpace = count;
+          }
+        }
         answer = { text: item.modelAnswer ?? "" };
       }
       if (kind === "answer_key") {
@@ -709,7 +745,7 @@ async function renderPaper(c: Context, paperId: string, setCode: string, kind: s
     template: {
       ...paperBranding(template), institution: settings.institution, address: settings.address,
       headerLines: settings.headerLines, instructions: settings.instructions, footer: paper.details.footerText || settings.footer,
-      pageNumbers: settings.pageNumbers, pageSize: settings.pageSize, fontSize: settings.fontSize,
+      pageNumbers: settings.pageNumbers, pageSize, fontSize: settings.fontSize, design,
       optionLayout: settings.optionLayout, showMarks: settings.showMarks, candidateFields: settings.candidateFields, display: settings.display,
     },
     paper: {
@@ -736,7 +772,10 @@ async function recordExport(c: Context, paperId: string, input: z.output<typeof 
   c.audit("papers.export", "paper", paperId, undefined, input));
 }
 
-const detailsInput = z.object({ details: detailsSchema, templateId: text, answerLines: answerLinesSchema.optional() });
+const detailsInput = z.object({
+  details: detailsSchema, templateId: text, answerLines: answerLinesSchema.optional(),
+  answerLayout: answerLayoutSchema.optional(), pageSize: z.union([pageSizeSchema, z.literal("")]).optional(),
+});
 const questionIdsInput = z.object({ questionIds: texts });
 const orderInput = z.object({ section: text, itemIds: texts });
 const replaceInput = z.object({ mode: text, questionId: text });

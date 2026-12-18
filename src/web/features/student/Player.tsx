@@ -224,6 +224,8 @@ export function Player({ attemptId }: { attemptId: string }): JSX.Element {
         {remaining !== null ? (
           <span className={`timer ${remaining < 300 ? "low" : ""}`} role="timer" aria-label="Time remaining">{fmtDuration(remaining)}</span>
         ) : null}
+        <Button size="sm" variant="primary" className="player-submit" onClick={() => void submit()}
+          aria-label={`Submit test, ${answeredCount} of ${att.questions.length} answered`}>Submit test</Button>
         <Button size="sm" className="palette-toggle" aria-expanded={paletteOpen} aria-controls="question-palette" onClick={(event) => {
           paletteToggle.current = event.currentTarget;
           setPaletteOpen(!paletteOpen);
@@ -231,7 +233,12 @@ export function Player({ attemptId }: { attemptId: string }): JSX.Element {
         <nav className="player-nav" aria-label="Test navigation">
           <Button onClick={() => go(idx - 1)} disabled={idx === 0}>Previous</Button>
           <span>Question {idx + 1} of {att.questions.length}</span>
-          {idx < att.questions.length - 1 ? <Button variant="primary" onClick={() => go(idx + 1)}>Next</Button> : <Button variant="primary" onClick={() => void submit()}>Submit test</Button>}
+          {idx < att.questions.length - 1 ? <Button variant="primary" onClick={() => go(idx + 1)}>Next</Button> : (
+            <Button variant="primary" onClick={() => {
+              void flush();
+              setPaletteOpen(true);
+            }}>Review answers</Button>
+          )}
         </nav>
       </header>
       <div className="player-body">
@@ -346,9 +353,9 @@ function ResultView({ att, answers, loggedIn, checkingResults, onCheck }: {
               const res = byID.get(q.itemId);
               const sel = answers[q.itemId]?.sel ?? [];
               return (
-                <div key={q.itemId} className="qcard" style={{ marginBottom: 12 }}>
+                <div key={q.itemId} className="qcard result-card">
                   <div className="row between small"><strong>Question {q.number}</strong><span>{res ? `${fmtMarks(res.awarded)} / ${fmtMarks(res.max)}` : ""}</span></div>
-                  <div className="stem" style={{ fontSize: "1rem" }}>{q.stem}</div>
+                  <div className="stem">{q.stem}</div>
                   {q.options?.map((o) => {
                     const correct = res?.correctValues?.includes(o.value);
                     const chosen = sel.includes(o.value);
@@ -358,7 +365,7 @@ function ResultView({ att, answers, loggedIn, checkingResults, onCheck }: {
                       </div>
                     );
                   })}
-                  {q.section === "descriptive" ? <div className="pre small" style={{ background: "#f6f9fa", padding: 8, borderRadius: 8 }}>{answers[q.itemId]?.text || "(not answered)"}</div> : null}
+                  {q.section === "descriptive" ? <div className={`answer-pane small${answers[q.itemId]?.text ? "" : " empty"}`}>{answers[q.itemId]?.text || "Not answered"}</div> : null}
                   {res?.modelAnswer ? <div className="small" style={{ marginTop: 6 }}><strong>Model answer:</strong> <span className="pre">{res.modelAnswer}</span></div> : null}
                   {res?.explanation ? <div className="small" style={{ marginTop: 6 }}><strong>Explanation:</strong> {res.explanation}</div> : null}
                   {res?.feedback ? <div className="small" style={{ marginTop: 6 }}><strong>Feedback:</strong> {res.feedback}</div> : null}

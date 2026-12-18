@@ -415,3 +415,77 @@ table.rtable .stem { max-width: 560px; }
   table.rtable td { flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; }
   .card, .stat { overflow-wrap: anywhere; min-width: 0; }
 }
+
+/* ---------- Layout helpers ---------- */
+.grid.align-end { align-items: end; }
+.kv.kv-2col { grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr); gap: 8px 20px; }
+.kv.kv-2col dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 1023px) { .kv.kv-2col { grid-template-columns: max-content minmax(0, 1fr); } }
+.wizard-error { color: var(--danger); max-width: 36ch; text-align: right; }
+.wizard-nav-actions { justify-content: flex-end; }
+.wizard-nav-bottom { position: sticky; bottom: 0; z-index: 5; margin: var(--sp-4) 0 0; padding: 12px 16px; background: color-mix(in srgb, var(--surface) 94%, transparent);
+  border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); backdrop-filter: blur(4px); }
+.answer-space { display: grid; gap: var(--sp-2); margin-bottom: var(--sp-3); }
+.answer-space-estimate { margin: 0 0 10px; }
+.answer-pane { white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px 12px; border-radius: var(--radius-sm); min-height: 60px; background: #f6f9fa; border: 1px solid var(--border); }
+.answer-pane.model { background: var(--success-50, #ecfdf3); }
+.answer-pane.empty { color: var(--muted); font-style: italic; }
+
+/* ---------- Paper designs (preview and print) ---------- */
+.paper-sheet { --paper-accent: #111; }
+.paper-sheet.font-sans { font-family: var(--font), "Noto Sans Kannada", system-ui, sans-serif; }
+.paper-sheet .ph .inst { color: var(--paper-accent); }
+.paper-sheet.header-left .ph, .paper-sheet.header-left .meta { text-align: left; justify-content: flex-start; gap: 24px; }
+.paper-sheet.margins-narrow { padding: 22px 24px; }
+.paper-sheet.margins-wide { padding: 44px 52px; }
+.paper-sheet.border-single { outline: 1px solid var(--paper-accent); outline-offset: -12px; }
+.paper-sheet.border-double { outline: 3px double var(--paper-accent); outline-offset: -12px; }
+.paper-sheet .sec h3 { color: var(--paper-accent); }
+.paper-sheet.section-plain .sec h3 { border-bottom: 0; }
+.paper-sheet.section-underline .sec h3 { border-bottom: 1.5px solid var(--paper-accent); }
+.paper-sheet.section-band .sec h3 { background: var(--paper-accent); color: #fff; border: 0; padding: 4px 8px; border-radius: 2px; }
+.paper-sheet.section-boxed .sec h3 { border: 1px solid var(--paper-accent); padding: 4px 8px; }
+.paper-sheet.lines-dotted .lines div { border-bottom-style: dotted; border-bottom-color: #888; }
+.paper-sheet .answer-box { margin: 8px 0 0 36px; border: 1px solid #999; border-radius: 2px; }
+.paper-sheet .answer-blank { margin-left: 36px; }
+.paper-sheet .cand-table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 0.95rem; }
+.paper-sheet .cand-table th, .paper-sheet .cand-table td { border: 1px solid #666; padding: 6px 8px; text-align: left; }
+.paper-sheet .cand-table th { width: 30%; font-weight: 600; }
+.paper-sheet .page-divider { display: flex; align-items: center; gap: 8px; margin: 18px -12px 10px; color: var(--muted); font: 600 0.72rem var(--font); text-transform: uppercase; letter-spacing: .06em; }
+.paper-sheet .page-divider::before, .paper-sheet .page-divider::after { content: ""; flex: 1; border-top: 1px dashed #b8c4c8; }
+.paper-sheet .examiner-box { margin-top: 20px; font-size: 0.9rem; break-inside: avoid; }
+.paper-sheet .examiner-box table { width: 100%; border-collapse: collapse; margin-top: 4px; table-layout: fixed; }
+.paper-sheet .examiner-box th, .paper-sheet .examiner-box td { border: 1px solid #666; padding: 4px; text-align: center; height: 24px; }
+
+/* ---------- Template designer ---------- */
+.preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-bottom: var(--sp-3); }
+.preset-card { display: grid; gap: 4px; text-align: left; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: #fff; font: inherit; cursor: pointer; }
+.preset-card:hover { border-color: var(--primary); }
+.preset-card[aria-pressed="true"] { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); background: var(--primary-50); }
+.preset-card .swatch { width: 100%; height: 6px; border-radius: 3px; }
+.preset-card strong { font-size: .9rem; }
+.preset-card span { font-size: .78rem; color: var(--muted); }
+.template-group { border: 1px solid var(--border); border-radius: var(--radius-sm); margin-bottom: var(--sp-3); background: #fff; }
+.template-group > summary { cursor: pointer; padding: 10px 14px; font-weight: 700; list-style-position: inside; }
+.template-group[open] > summary { border-bottom: 1px solid var(--border); }
+.template-group > .group-body { padding: 12px 14px; }
+.color-field input[type="color"] { width: 56px; min-height: var(--touch); padding: 2px; }
+.template-preview { position: sticky; top: 12px; align-self: start; max-height: calc(100vh - 24px); overflow: auto; }
+
+/* ---------- Grading ---------- */
+.grading-people { position: sticky; top: 12px; align-self: start; }
+.grading-people h3 { font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 12px 0 6px; }
+.grading-person { width: 100%; justify-content: space-between; margin-bottom: 6px; text-align: left; white-space: normal; }
+.grading-person span:first-child { overflow-wrap: anywhere; }
+.grading-none { list-style: none; padding: 0; margin: 0; font-size: .875rem; color: var(--muted); }
+.grading-none li { padding: 4px 2px; border-bottom: 1px dashed var(--border); }
+.grade-inputs { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin-top: 10px; }
+.grade-inputs .marks { width: 130px; }
+.grade-inputs .feedback { flex: 1; min-width: 200px; }
+
+/* ---------- Player ---------- */
+.player-submit.btn { background: #fff; color: var(--primary-600); border-color: #fff; }
+.player-submit.btn:hover { background: var(--primary-50); }
+.result-card { margin-bottom: 12px; }
+.result-card .stem { font-size: 1rem; }
+@media (max-width: 767px) { .player-top { gap: 8px; } .player-submit.btn { padding-inline: 12px; } }

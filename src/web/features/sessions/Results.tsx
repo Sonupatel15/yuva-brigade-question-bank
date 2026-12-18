@@ -40,7 +40,7 @@ export function Results({ id }: { id: string }): JSX.Element {
         <div className="stat"><div className="n">{rows.length}</div><div className="l">Participants</div></div>
         <div className="stat"><div className="n">{room.counts.submitted}</div><div className="l">Submitted</div></div>
         <div className="stat"><div className="n">{fmtMarks(Math.round(avg * 100) / 100)}</div><div className="l">Average score</div></div>
-        <div className="stat"><div className="n">{room.counts.submitted - room.counts.graded}</div><div className="l">Awaiting grading</div></div>
+        <div className="stat"><div className="n">{room.counts.awaitingGrading ?? room.counts.submitted - room.counts.graded}</div><div className="l">Awaiting grading</div></div>
       </div>
       <Pagination {...participants.controls} label="Participants pagination" />
       {rows.length === 0 ? <div className="card"><Empty title="No participants yet" /></div> : (

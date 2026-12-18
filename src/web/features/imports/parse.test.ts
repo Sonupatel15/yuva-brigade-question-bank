@@ -9,6 +9,13 @@ describe("question import classifications", () => {
     expect(result.mcq).toMatchObject([{ options: ["Yes", "No", "", "", "", ""], correctAnswer: "A" }]);
   });
 
+  it("reads the Include in Paper column under its alternative names", async () => {
+    for (const header of ["Include in Paper", "Should be there in the question paper", "inclusion"]) {
+      const file = new File([`Question,Option 1,Option 2,Correct Answer,${header}\nIs it?,Yes,No,1,Must include\n`], "questions.csv");
+      expect((await parseImportFile(file)).mcq).toMatchObject([{ inclusion: "Must include" }]);
+    }
+  });
+
   it("recognizes an MCQ-only workbook with a custom sheet name", async () => {
     const read = vi.spyOn(workbook, "readXlsx").mockResolvedValue({
       Sheet1: [["Question", "Option 1", "Option 2", "Correct Option"], ["Pick a list", "Red, blue", "Green", "1"]],
