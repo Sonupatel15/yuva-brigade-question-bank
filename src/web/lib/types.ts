@@ -2,7 +2,8 @@
 // packages/api-contract/openapi.yaml.
 
 
-import type { AnswerLayout, PageSize, PaperDisplay } from "../../shared/paper-layout";
+import type { AnswerLayout, PageSize, PaperDisplay, QuestionBreak } from "../../shared/paper-layout";
+import type { LabelKey, LabelLanguage, PaperLabels } from "../../shared/paper-labels";
 import type { TemplateDesign } from "../../shared/paper-design";
 
 export type Inclusion = "must_include" | "preferred" | "optional";
@@ -140,6 +141,12 @@ export interface PaperDetails {
   durationMinutes: number;
   instructions: string;
   footerText?: string;
+  /** Overrides the template's label language for this paper. */
+  labelLanguage?: LabelLanguage;
+  /** Overrides the template's page-break rule for this paper. */
+  questionBreak?: QuestionBreak;
+  /** Overrides the template's "show set number" option for this paper. */
+  showSetNumber?: boolean;
 }
 
 export interface PaperItem {
@@ -238,6 +245,10 @@ export interface TemplateSettings {
   design: TemplateDesign;
   showExplanationsInKey: boolean;
   showNotesInKey: boolean;
+  labelLanguage: LabelLanguage;
+  labels: Partial<Record<LabelKey, string>>;
+  labelLanguages: Partial<Record<LabelKey, LabelLanguage>>;
+  questionBreak: QuestionBreak;
 }
 
 export interface Template extends StaffAccess {
@@ -293,6 +304,10 @@ export interface RenderModel {
     showMarks: boolean;
     candidateFields: string[];
     design?: TemplateDesign;
+    /** Printed words, already resolved to the paper language. Older models may lack them. */
+    labels?: PaperLabels;
+    labelLanguage?: string;
+    questionBreak?: QuestionBreak;
   };
   paper: { title: string; exam: string; class: string; subject: string; date: string; durationMinutes: number; totalMarks: number; instructions: string };
   sections: Array<{ key: string; title: string; instructions: string; totalMarks: number; items: RenderItem[] }>;

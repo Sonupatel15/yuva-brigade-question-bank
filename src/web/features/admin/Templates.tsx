@@ -4,7 +4,11 @@ import {
   type ArtworkSettings, type ArtworkSlot,
 } from "../../../shared/paper-branding";
 import { designPresets, normaliseDesign, type TemplateDesign } from "../../../shared/paper-design";
-import { fillAnswerLines, pageSizeNames, pageSizes, paperDisplayOptions } from "../../../shared/paper-layout";
+import {
+  builtinLabels, fillLabel, labelDescriptions, labelKeys, labelLanguageFor, labelLanguageOptions, maxLabelLength, resolveLabels, sectionLetter,
+  type LabelKey, type LabelLanguage,
+} from "../../../shared/paper-labels";
+import { displayEnabled, fillAnswerLines, pageSizeNames, pageSizes, paperDisplayOptions, questionBreakOptions, type QuestionBreak } from "../../../shared/paper-layout";
 import { Icon } from "../../components/icons";
 import { Button, Check, Empty, ErrorState, Loading, PageHead, SelectField, TextField, useUi } from "../../components/ui";
 import type { ReactNode } from "react";
@@ -24,21 +28,25 @@ const presets: Array<{ name: string; settings: Partial<TemplateSettings> }> = [
   { name: "Descriptive Examination", settings: { pageNumbers: true, showMarks: true, optionLayout: "vertical", candidateFields: ["Name", "Roll No"] } },
 ];
 
-const sampleModel = (t: Template): RenderModel => ({
+const sampleModel = (t: Template): RenderModel => {
+  const labels = resolveLabels(t.settings);
+  const section = (index: 0 | 1, key: "mcqSection" | "descriptiveSection") => fillLabel(labels[key], { letter: sectionLetter(index, key, t.settings) });
+  return {
   kind: "question_paper", setCode: "A", publicId: "QP-PREVIEW",
-  template: { ...t.settings, ...paperBranding(t) },
+  template: { ...t.settings, ...paperBranding(t), labels },
   paper: { title: "Sample paper", exam: "Mid-term examination", class: "Class 10", subject: "History", date: "2026-12-10", durationMinutes: 60, totalMarks: 12, instructions: "" },
   sections: [
-    { key: "mcq", title: "Section A - Multiple Choice", instructions: t.settings.display.mcqInstructions === false ? "" : t.settings.sectionAInstructions.trim(), totalMarks: 2, items: [
+    { key: "mcq", title: section(0, "mcqSection"), instructions: t.settings.display.mcqInstructions === false ? "" : t.settings.sectionAInstructions.trim(), totalMarks: 2, items: [
       { number: 1, text: "Where was Shivaji Maharaj crowned Chhatrapati in 1674?", marks: 1, options: [{ label: "A", text: "Pratapgad" }, { label: "B", text: "Raigad" }, { label: "C", text: "Sinhagad" }, { label: "D", text: "Purandar" }] },
       { number: 2, text: "Which two leaders were members of the Lal-Bal-Pal trio?", marks: 1, multi: true, options: [{ label: "A", text: "Lala Lajpat Rai" }, { label: "B", text: "Gopal Krishna Gokhale" }, { label: "C", text: "Bipin Chandra Pal" }, { label: "D", text: "Dadabhai Naoroji" }] },
     ] },
-    { key: "descriptive", title: "Section B - Descriptive Questions", instructions: t.settings.display.descriptiveInstructions === false ? "" : t.settings.sectionBInstructions.trim(), totalMarks: 10, items: [
+    { key: "descriptive", title: section(1, "descriptiveSection"), instructions: t.settings.display.descriptiveInstructions === false ? "" : t.settings.sectionBInstructions.trim(), totalMarks: 10, items: [
       { number: 3, text: "Write a note on the Cellular Jail in Port Blair.", marks: 5, pageBreakBefore: true, answerLines: sampleLines(t) },
       { number: 4, text: "Explain two causes of the Revolt of 1857.", marks: 5, pageBreakBefore: true, answerLines: sampleLines(t) },
     ] },
   ],
-});
+  };
+};
 // Preview a short answer area so the sample stays readable; the real paper fills the sheet.
 const sampleLines = (t: Template): number => Math.min(6, fillAnswerLines({ pageSize: t.settings.pageSize, fontSize: t.settings.fontSize, margin: 50, perPage: 1, stemChars: 60 }));
 
@@ -183,8 +191,9 @@ export function Templates(): JSX.Element {
       {sel && s ? (
         <div className="split">
           <section className="card">
+            <div className="row template-actions">
             {sel.canShare ? <ShareButton key={sel.id} resource="templates" id={sel.id} readOnly={sel.adminCreated || list.some((item) => item.id === sel.id && item.isDefault)} /> : null}
-            {sel.canEdit !== undefined ? <Button style={{ marginBottom: 12 }} busy={busy} onClick={async () => {
+            {sel.canEdit !== undefined ? <Button busy={busy} onClick={async () => {
               setBusy(true);
               try {
                 await put("/templates/personal-default", { templateId: sel.isPersonalDefault ? "" : sel.id });
@@ -195,7 +204,8 @@ export function Templates(): JSX.Element {
                 setBusy(false);
               }
             }}>{sel.isPersonalDefault ? "Use platform default instead" : "Set as my default"}</Button> : null}
-            <fieldset disabled={!canEdit} style={{ border: 0, padding: 0, margin: 0 }}>
+            </div>
+            <fieldset disabled={!canEdit} className="plain-fieldset">
               <TextField label="Template name" value={sel.name} onChange={(v) => setSel({ ...sel, name: v })} />
               {isAdmin ? <Check label="Platform default" checked={sel.isDefault} disabled={list.some((item) => item.id === sel.id && item.isDefault)} onChange={(v) => setSel({ ...sel, isDefault: v })} /> : null}
               <Group title="Branding and header" open>
@@ -278,6 +288,44 @@ export function Templates(): JSX.Element {
                 </div>
                 <Check label="Add a “For examiner use” marks table at the end of the paper" checked={design.examinerBox} onChange={(examinerBox) => setDesign({ examinerBox })} />
               </Group>
+              <Group title="Headings, labels and language">
+                <p className="small muted">
+                  Choose the language for the printed words on the paper and answer key. You can switch single labels to another language,
+                  or type your own wording. Leave a box empty to use the built-in text shown in grey. A paper can choose another language when it is created.
+                </p>
+                <SelectField label="Paper language" value={s.labelLanguage} onChange={(v) => setS({ labelLanguage: v as LabelLanguage })}
+                  options={labelLanguageOptions.map((o) => ({ value: o.value, label: o.label }))} />
+                <div className="table-wrap">
+                  <table className="rtable label-table">
+                    <thead><tr><th scope="col">Label</th><th scope="col">Language</th><th scope="col">Printed text (empty = grey default)</th></tr></thead>
+                    <tbody>
+                      {labelKeys.map((key: LabelKey) => {
+                        const language = labelLanguageFor(key, s);
+                        return (
+                          <tr key={key}>
+                            <td data-label="Label">{labelDescriptions[key]}</td>
+                            <td data-label="Language">
+                              <select aria-label={`${labelDescriptions[key]} language`} value={s.labelLanguages[key] ?? ""}
+                                onChange={(e) => setS({ labelLanguages: { ...s.labelLanguages, [key]: e.target.value || undefined } })}>
+                                <option value="">Default</option>
+                                {labelLanguageOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                              </select>
+                            </td>
+                            <td data-label="Printed text">
+                              <input type="text" aria-label={`${labelDescriptions[key]} text`} maxLength={maxLabelLength}
+                                value={s.labels[key] ?? ""} placeholder={builtinLabels[language][key]}
+                                onChange={(e) => setS({ labels: { ...s.labels, [key]: e.target.value } })} />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="row end">
+                  <Button size="sm" onClick={() => setS({ labels: {}, labelLanguages: {} })}>Reset all labels</Button>
+                </div>
+              </Group>
               <Group title="Instructions">
               {([["generalInstructions", "instructions", "General instructions"], ["mcqInstructions", "sectionAInstructions", "MCQ instructions"],
                 ["descriptiveInstructions", "sectionBInstructions", "Descriptive instructions"]] as const).map(([key, field, label]) => (
@@ -292,15 +340,18 @@ export function Templates(): JSX.Element {
               <h3>Footer</h3>
               <TextField label="Footer text" value={s.footer} onChange={(v) => setS({ footer: v })}
                 hint="Appears over the footer image when one is present. A paper can override this text." />
-              <div className="grid cols-3">
+              <div className="grid cols-3 align-start">
                 <SelectField label="Page size" value={s.pageSize} onChange={(v) => setS({ pageSize: v })} options={pageSizeNames.map((name) => ({ value: name, label: pageSizes[name].label }))} />
                 <TextField label="Font size (pt)" type="number" min={9} max={16} value={String(s.fontSize)} onChange={(v) => setS({ fontSize: Number(v) || 11 })} />
                 <SelectField label="Option layout" value={s.optionLayout} onChange={(v) => setS({ optionLayout: v })} options={[{ value: "vertical", label: "Vertical list" }, { value: "grid", label: "2 x 2 grid" }]} />
               </div>
+              <SelectField label="Questions near the end of a page" value={s.questionBreak} onChange={(v) => setS({ questionBreak: v as QuestionBreak })}
+                options={(Object.keys(questionBreakOptions) as QuestionBreak[]).map((key) => ({ value: key, label: questionBreakOptions[key] }))}
+                hint="Keeping a question together moves it, with all its options, to the next page when it does not fit. Papers can override this." />
               <TextField label="Candidate fields (comma separated)" value={s.candidateFields.join(", ")} onChange={(v) => setS({ candidateFields: v.split(",").map((x) => x.trim()).filter(Boolean) })} hint="For example: Name, Roll No, Class, Signature" />
               <h3>Paper fields</h3>
               <div className="grid cols-2">
-                {displayKeys.slice(3).map((key) => <Check key={key} label={paperDisplayOptions[key]} checked={s.display[key] !== false}
+                {displayKeys.slice(3).map((key) => <Check key={key} label={paperDisplayOptions[key]} checked={displayEnabled(s.display, key)}
                   onChange={(enabled) => setS({ display: { ...s.display, [key]: enabled } })} />)}
               </div>
               <Check label="Show marks per question" checked={s.showMarks} onChange={(v) => setS({ showMarks: v })} />
@@ -311,7 +362,7 @@ export function Templates(): JSX.Element {
               <Check label="Show internal notes in the answer key" checked={s.showNotesInKey} onChange={(v) => setS({ showNotesInKey: v })} />
               </Group>
             </fieldset>
-            {canEdit ? <div className="row end"><Button variant="primary" busy={busy} onClick={() => void save()}>Save template</Button></div> : null}
+            {canEdit ? <div className="row end template-save"><Button variant="primary" busy={busy} onClick={() => void save()}>Save template</Button></div> : null}
           </section>
           <section className="template-preview">
             <h2>Preview</h2>

@@ -40,7 +40,7 @@ export function PaperPreview({ model, logoUrls, paginated = false, onMoveWaterma
     ? model.sections.map((section) => ({ ...section, items: section.items.filter((item) => numbers.has(item.number)) })).filter((section) => section.items.length > 0)
     : model.sections;
   const branded = t.letterhead === "yuva-brigade";
-  const { metadata, instructions, candidateFields, keyLabel, design, examinerRows } = paperDisplay(model);
+  const { metadata, instructions, candidateFields, keyLabel, design, examinerRows, labels, keepTogether, showSectionHeadings, showSectionMarks } = paperDisplay(model);
   const sheet = pageSizeOf(t.pageSize);
   const scale = (t.logoScale ?? 100) / 100;
   const logoBox = 64 * scale;
@@ -57,7 +57,7 @@ export function PaperPreview({ model, logoUrls, paginated = false, onMoveWaterma
     <article className={[
       "paper-sheet", branded ? "yuva-letterhead" : "", t.pageSize === "Letter" ? "letter-sheet" : "",
       `font-${design.fontFamily}`, `border-${design.pageBorder}`, `header-${design.headerAlign}`, `section-${design.sectionStyle}`,
-      `lines-${design.answerLineStyle}`, `margins-${design.margins}`,
+      `lines-${design.answerLineStyle}`, `margins-${design.margins}`, keepTogether ? "" : "q-allow-break",
     ].filter(Boolean).join(" ")} style={{
       fontSize: `${t.fontSize}pt`, lineHeight: 1.45 * Number(design.lineSpacing), "--paper-accent": design.accentColor,
       "--page-ratio": `${sheet.width} / ${sheet.height}`,
@@ -68,15 +68,15 @@ export function PaperPreview({ model, logoUrls, paginated = false, onMoveWaterma
           {logo("left")}
           <div>
             {t.logos.some((l) => l.position === "centre") ? <div>{logo("centre")}</div> : null}
-            <div className="inst">{t.institution}</div>
+            {t.institution ? <div className="inst">{t.institution}</div> : null}
             {t.address ? <div>{t.address}</div> : null}
             {t.headerLines.map((h, i) => <div key={i}>{h}</div>)}
           </div>
           {logo("right")}
         </div> : null}
-        {p.exam || p.title ? <div style={{ fontWeight: 700, marginTop: 8, fontSize: "1.1em" }}>{p.exam || p.title}</div> : null}
+        {p.exam || p.title ? <div className="exam-title">{p.exam || p.title}</div> : null}
         {p.exam && p.title && p.title !== p.exam ? <div>{p.title}</div> : null}
-        {isKey ? <div style={{ fontWeight: 700, marginTop: 4, color: "#a00" }}>Answer Key - For Evaluator Use Only</div> : null}
+        {isKey ? <div className="key-banner">{labels.answerKey}</div> : null}
       </header> : null}
       {metadata.map((row, i) => <div className="meta" key={i}>{row.map((entry) => <span key={entry}>{entry}</span>)}</div>)}
       {candidateFields.length ? (
@@ -91,19 +91,19 @@ export function PaperPreview({ model, logoUrls, paginated = false, onMoveWaterma
         )
       ) : null}
       {instructions ? (
-        <div style={{ margin: "10px 0" }}>
-          <strong>General instructions</strong>
+        <div className="general-instructions">
+          <strong>{labels.generalInstructions}</strong>
           <div className="pre">{instructions}</div>
         </div>
       ) : null}
       {paginated ? <Pagination {...page.controls} label={isKey ? "Answer key pages" : "Question paper pages"} /> : null}
       {sections.map((s) => (
         <section className="sec" key={s.key}>
-          {t.display?.sectionHeadings !== false || t.display?.maximumMarks !== false ? <h3>
-            {t.display?.sectionHeadings !== false ? <span>{s.title}</span> : null}
-            {t.display?.maximumMarks !== false ? <span>{fmtMarks(s.totalMarks)} marks</span> : null}
+          {showSectionHeadings || showSectionMarks ? <h3>
+            {showSectionHeadings ? <span>{s.title}</span> : <span />}
+            {showSectionMarks ? <span className="sec-marks">{fmtMarks(s.totalMarks)} {labels.marks}</span> : null}
           </h3> : null}
-          {s.instructions && !isKey ? <p style={{ fontStyle: "italic" }}>{s.instructions}</p> : null}
+          {s.instructions && !isKey ? <p className="sec-instructions">{s.instructions}</p> : null}
           {s.items.map((it) => (
             <div className={`q${it.pageBreakBefore ? " page-start" : ""}`} key={it.number}>
               {it.pageBreakBefore && !paginated ? <div className="page-divider" aria-hidden="true"><span>New sheet</span></div> : null}
@@ -111,16 +111,17 @@ export function PaperPreview({ model, logoUrls, paginated = false, onMoveWaterma
                 <span className="num">{formatNumber(it.number, design.numbering)}</span>
                 <span className="txt">
                   {it.text}
-                  {it.multi && !isKey ? <em> (more than one option may be correct)</em> : null}
-                  {it.negativeMark ? <em> (−{fmtMarks(it.negativeMark)} if wrong)</em> : null}
+                  {it.multi && !isKey ? <em> ({labels.multipleCorrect})</em> : null}
+                  {it.negativeMark ? <em> (−{fmtMarks(it.negativeMark)} {labels.ifWrong})</em> : null}
                 </span>
                 {t.showMarks ? <span className="mk">[{fmtMarks(it.marks)}]</span> : null}
               </div>
               {it.options && !isKey ? (
                 <div className={`opts ${t.optionLayout === "grid" ? "grid" : ""}`}>
                   {it.options.map((o) => (
-                    <div key={o.label}>
-                      ({o.label}) {o.text}
+                    <div key={o.label} className="opt">
+                      <span className="opt-label">({o.label})</span>
+                      <span className="opt-text">{o.text}</span>
                     </div>
                   ))}
                 </div>
@@ -135,9 +136,9 @@ export function PaperPreview({ model, logoUrls, paginated = false, onMoveWaterma
               {!isKey && it.answerSpace ? <div className="answer-blank" style={{ height: `${it.answerSpace * 26}px` }} /> : null}
               {isKey && it.answer ? (
                 <div className="ans">
-                  {it.answer.labels?.length ? <strong>Answer: {it.answer.text}</strong> : <span>Answer: {it.answer.text}</span>}
-                  {it.answer.explanation ? <div><em>Explanation:</em> {it.answer.explanation}</div> : null}
-                  {it.answer.notes ? <div><em>Note:</em> {it.answer.notes}</div> : null}
+                  {it.answer.labels?.length ? <strong>{labels.answer}: {it.answer.text}</strong> : <span>{labels.answer}: {it.answer.text}</span>}
+                  {it.answer.explanation ? <div><em>{labels.explanation}:</em> {it.answer.explanation}</div> : null}
+                  {it.answer.notes ? <div><em>{labels.note}:</em> {it.answer.notes}</div> : null}
                 </div>
               ) : null}
             </div>
@@ -146,12 +147,12 @@ export function PaperPreview({ model, logoUrls, paginated = false, onMoveWaterma
       ))}
       {examinerRows.length && !paginated ? (
         <section className="examiner-box" aria-label="For examiner use">
-          <strong>For examiner use only</strong>
+          <strong>{labels.examinerUse}</strong>
           <table>
-            <thead><tr><th scope="col">Question</th>{examinerRows.map((r) => <th key={r.number} scope="col">{r.number}</th>)}<th scope="col">Total</th></tr></thead>
+            <thead><tr><th scope="col">{labels.question}</th>{examinerRows.map((r) => <th key={r.number} scope="col">{r.number}</th>)}<th scope="col">{labels.total}</th></tr></thead>
             <tbody>
-              <tr><th scope="row">Maximum</th>{examinerRows.map((r) => <td key={r.number}>{fmtMarks(r.marks)}</td>)}<td>{fmtMarks(p.totalMarks)}</td></tr>
-              <tr><th scope="row">Awarded</th>{examinerRows.map((r) => <td key={r.number} />)}<td /></tr>
+              <tr><th scope="row">{labels.maximum}</th>{examinerRows.map((r) => <td key={r.number}>{fmtMarks(r.marks)}</td>)}<td>{fmtMarks(p.totalMarks)}</td></tr>
+              <tr><th scope="row">{labels.awarded}</th>{examinerRows.map((r) => <td key={r.number} />)}<td /></tr>
             </tbody>
           </table>
         </section>

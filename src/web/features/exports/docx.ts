@@ -45,7 +45,7 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
   const isKey = model.kind === "answer_key";
   const size = t.fontSize * 2;
   const branded = t.letterhead === "yuva-brigade";
-  const { metadata, instructions, candidateFields, keyLabel, design, examinerRows } = paperDisplay(model);
+  const { metadata, instructions, candidateFields, keyLabel, design, examinerRows, labels, keepTogether, showSectionHeadings, showSectionMarks } = paperDisplay(model);
   const sheet = pageSizeOf(t.pageSize);
   const margin = twips(marginPoints(design.margins));
   const lineFactor = lineSpacingFactor(design.lineSpacing);
@@ -67,7 +67,7 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
     new Paragraph({
       alignment: opts.align,
       keepNext: opts.keepNext,
-      keepLines: true,
+      keepLines: keepTogether,
       pageBreakBefore: opts.pageBreakBefore,
       border: opts.border,
       shading: opts.shading,
@@ -125,7 +125,7 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
   }));
   if (p.exam || p.title) header.push(para(p.exam || p.title, { bold: true, align: headerAlign, size: size + 4 }));
   if (p.exam && p.title && p.title !== p.exam) header.push(para(p.title, { align: headerAlign }));
-  if (isKey) header.push(para("Answer Key - For Evaluator Use Only", { bold: true, align: AlignmentType.CENTER, color: "AA0000" }));
+  if (isKey) header.push(para(labels.answerKey, { bold: true, align: AlignmentType.CENTER, color: "AA0000" }));
   metadata.forEach((row) => header.push(para(row.join("    "), { align: headerAlign })));
   const thin = { style: BorderStyle.SINGLE, size: 4, color: "666666" };
   const boxBorders = { top: thin, bottom: thin, left: thin, right: thin };
@@ -141,7 +141,7 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
     header.push(para(candidateFields.map((f) => `${f}: ____________________`).join("   "), { spacingAfter: 160 }));
   }
   if (instructions) {
-    header.push(para("General instructions", { bold: true, keepNext: true }));
+    header.push(para(labels.generalInstructions, { bold: true, keepNext: true }));
     header.push(para(instructions, { spacingAfter: 160 }));
   }
   const body: Array<InstanceType<typeof Paragraph> | InstanceType<typeof Table>> = [];
@@ -152,7 +152,7 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
       : design.sectionStyle === "underline" ? { color: accent, border: { bottom: accentLine } } : { color: accent };
   const pitch = Math.round(twips(linePitch(t.fontSize, lineFactor)));
   for (const s of model.sections) {
-    const heading = [t.display?.sectionHeadings !== false ? s.title : "", t.display?.maximumMarks !== false ? `(${fmtMarks(s.totalMarks)} marks)` : ""].filter(Boolean).join("    ");
+    const heading = [showSectionHeadings ? s.title : "", showSectionMarks ? `(${fmtMarks(s.totalMarks)} ${labels.marks})` : ""].filter(Boolean).join("    ");
     const firstBreaks = !isKey && !!s.items[0]?.pageBreakBefore;
     if (heading) body.push(para(heading, { bold: true, keepNext: true, size: size + 2, spacingAfter: 80, pageBreakBefore: firstBreaks, ...headingStyle }));
     if (s.instructions && !isKey) body.push(para(s.instructions, { italic: true, keepNext: true, pageBreakBefore: firstBreaks && !heading }));
@@ -160,9 +160,10 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
       const breakHere = !isKey && !!it.pageBreakBefore && (index > 0 || (!heading && !(s.instructions && !isKey)));
       const number = formatNumber(it.number, design.numbering);
       const marks = t.showMarks ? `  [${fmtMarks(it.marks)}]` : "";
-      const deduction = it.negativeMark ? `  (−${fmtMarks(it.negativeMark)} if wrong)` : "";
-      const multi = it.multi && !isKey ? " (more than one option may be correct)" : "";
-      const hasMore = (!isKey && ((it.options?.length ?? 0) > 0 || (it.answerLines ?? 0) > 0)) || (isKey && !!it.answer);
+      const deduction = it.negativeMark ? `  (−${fmtMarks(it.negativeMark)} ${labels.ifWrong})` : "";
+      const multi = it.multi && !isKey ? ` (${labels.multipleCorrect})` : "";
+      // keepNext chains a question to its options so Word moves them to the next page together.
+      const hasMore = keepTogether && ((!isKey && ((it.options?.length ?? 0) > 0 || (it.answerLines ?? 0) > 0)) || (isKey && !!it.answer));
       if (isKey) {
         const numberWidth = 680;
         const marksWidth = t.showMarks ? 960 : 0;
@@ -187,12 +188,12 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
           const rows: InstanceType<typeof TableRow>[] = [];
           for (let i = 0; i < it.options.length; i += 2) {
             const pair = it.options.slice(i, i + 2);
-            rows.push(new TableRow({ cantSplit: true, children: [0, 1].map((k) => new TableCell({ borders: noBorders, width: { size: 50, type: WidthType.PERCENTAGE },
-              children: [pair[k] ? para(`(${pair[k].label}) ${pair[k].text}`, { keepNext: i + 2 < it.options!.length }) : new Paragraph("")] })) }));
+            rows.push(new TableRow({ cantSplit: keepTogether, children: [0, 1].map((k) => new TableCell({ borders: noBorders, width: { size: 50, type: WidthType.PERCENTAGE },
+              children: [pair[k] ? para(`(${pair[k].label}) ${pair[k].text}`, { keepNext: keepTogether && i + 2 < it.options!.length }) : new Paragraph("")] })) }));
           }
           body.push(new Table({ width: { size: 95, type: WidthType.PERCENTAGE }, borders: noBorders, rows }));
         } else {
-          it.options.forEach((o, i) => body.push(para(`(${o.label}) ${o.text}`, { indent: 400, keepNext: i < (it.options?.length ?? 0) - 1, spacingAfter: 20 })));
+          it.options.forEach((o, i) => body.push(para(`(${o.label}) ${o.text}`, { indent: 400, keepNext: keepTogether && i < (it.options?.length ?? 0) - 1, spacingAfter: 20 })));
         }
       }
       if (!isKey && it.answerLines && design.answerLineStyle === "box") {
@@ -212,9 +213,9 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
       }
       if (!isKey && it.answerSpace) body.push(new Paragraph({ spacing: { before: it.answerSpace * pitch } }));
       if (isKey && it.answer) {
-        body.push(para(`Answer: ${it.answer.text}`, { indent: 680, bold: !!it.answer.labels?.length, keepNext: !!(it.answer.explanation || it.answer.notes) }));
-        if (it.answer.explanation) body.push(para(`Explanation: ${it.answer.explanation}`, { indent: 680, italic: true }));
-        if (it.answer.notes) body.push(para(`Note: ${it.answer.notes}`, { indent: 680, italic: true }));
+        body.push(para(`${labels.answer}: ${it.answer.text}`, { indent: 680, bold: !!it.answer.labels?.length, keepNext: keepTogether && !!(it.answer.explanation || it.answer.notes) }));
+        if (it.answer.explanation) body.push(para(`${labels.explanation}: ${it.answer.explanation}`, { indent: 680, italic: true }));
+        if (it.answer.notes) body.push(para(`${labels.note}: ${it.answer.notes}`, { indent: 680, italic: true }));
       }
     }
   }
@@ -223,21 +224,28 @@ export async function buildDocx(model: RenderModel): Promise<Blob> {
     const width = Math.floor(pageWidth / cols);
     const cell = (value: string, bold = false) => new TableCell({ borders: boxBorders, width: { size: width, type: WidthType.DXA },
       children: [para(value, { bold, align: AlignmentType.CENTER, spacingAfter: 0, size: size - 2 })] });
-    body.push(para("For examiner use only", { bold: true, keepNext: true, spacingAfter: 60 }), new Table({
+    body.push(para(labels.examinerUse, { bold: true, keepNext: true, spacingAfter: 60 }), new Table({
       width: { size: width * cols, type: WidthType.DXA }, columnWidths: Array<number>(cols).fill(width), layout: d.TableLayoutType.FIXED,
       rows: [
-        new TableRow({ children: [cell("Question", true), ...examinerRows.map((r) => cell(String(r.number), true)), cell("Total", true)] }),
-        new TableRow({ children: [cell("Maximum", true), ...examinerRows.map((r) => cell(fmtMarks(r.marks))), cell(fmtMarks(p.totalMarks))] }),
-        new TableRow({ children: [cell("Awarded", true), ...examinerRows.map(() => cell("")), cell("")] }),
+        new TableRow({ children: [cell(labels.question, true), ...examinerRows.map((r) => cell(String(r.number), true)), cell(labels.total, true)] }),
+        new TableRow({ children: [cell(labels.maximum, true), ...examinerRows.map((r) => cell(fmtMarks(r.marks))), cell(fmtMarks(p.totalMarks))] }),
+        new TableRow({ children: [cell(labels.awarded, true), ...examinerRows.map(() => cell("")), cell("")] }),
       ],
     }));
   }
   const pageBorder = design.pageBorder === "none" ? undefined
     : { style: design.pageBorder === "double" ? BorderStyle.DOUBLE : BorderStyle.SINGLE, size: design.pageBorder === "double" ? 6 : 8, color: accent, space: 24 };
+  /** "Page {page} of {pages}" in the paper language, with Word's live page fields in place of the placeholders. */
+  function pageNumberRuns(): InstanceType<typeof TextRun>[] {
+    const parts = `    ${labels.page}`.split(/(\{page\}|\{pages\})/);
+    return parts.filter(Boolean).flatMap((part) => part === "{page}" ? [new TextRun({ children: [PageNumber.CURRENT], size: 18 })]
+      : part === "{pages}" ? [new TextRun({ children: [PageNumber.TOTAL_PAGES], size: 18 })]
+        : scriptRuns(part).map(({ text, script }) => new TextRun({ text, size: 18, sizeComplexScript: 18, font: script ? `Noto Sans ${script}` : undefined })));
+  }
   const footerChildren = [
     ...scriptRuns([t.footer, keyLabel].filter(Boolean).join("    "))
       .map(({ text, script }) => new TextRun({ text, size: 18, sizeComplexScript: 18, font: script ? `Noto Sans ${script}` : undefined })),
-    ...(t.pageNumbers ? [new TextRun({ text: "    Page ", size: 18 }), new TextRun({ children: [PageNumber.CURRENT], size: 18 }), new TextRun({ text: " of ", size: 18 }), new TextRun({ children: [PageNumber.TOTAL_PAGES], size: 18 })] : []),
+    ...(t.pageNumbers ? pageNumberRuns() : []),
   ];
   const artworkHeight = (artwork?.transformation.height ?? 0) * 15;
   const footerArt = artwork ? new ImageRun({ ...artwork, floating: {
@@ -287,20 +295,36 @@ export async function loadModel(paperId: string, set: string, kind: "question_pa
   return get<RenderModel>(`/papers/${paperId}/render-model?set=${set}&kind=${kind}`);
 }
 
-/** All sets and keys as one ZIP built in the browser (EXP-07). */
-export async function buildZip(paperId: string, sets: string[], onProgress?: (n: number, total: number) => void): Promise<{ blob: Blob; name: string }> {
-  const JSZip = (await import("jszip")).default;
+export type BundleFormat = "pdf" | "docx" | "both";
+export const bundleFolders = { question_paper: "Question Papers", answer_key: "Answer Keys" } as const;
+
+/**
+ * All sets and their answer keys as one ZIP built in the browser (EXP-07). The archive has two folders,
+ * "Question Papers" and "Answer Keys", each holding one file per set (PDF, DOCX, or both).
+ */
+export async function buildZip(paperId: string, sets: string[], format: BundleFormat = "docx",
+  onProgress?: (done: number, total: number) => void): Promise<{ blob: Blob; name: string }> {
+  const [JSZip, pdf] = await Promise.all([
+    import("jszip").then((module) => module.default),
+    format === "docx" ? Promise.resolve(undefined) : import("./pdf"),
+  ]);
   const zip = new JSZip();
   let name = "Papers";
-  const total = sets.length * 2;
+  const extensions = format === "both" ? (["pdf", "docx"] as const) : [format];
+  const total = sets.length * 2 * extensions.length;
   let done = 0;
+  onProgress?.(0, total);
   for (const s of sets) {
     for (const kind of ["question_paper", "answer_key"] as const) {
       const m = await loadModel(paperId, s, kind);
-      name = safeFileName(m.paper.exam || m.paper.title);
-      zip.file(exportFileName(m, "docx"), await buildDocx(m));
-      onProgress?.(++done, total);
+      name = safeFileName(m.paper.exam || m.paper.title || m.publicId);
+      const folder = zip.folder(bundleFolders[kind])!;
+      for (const ext of extensions) {
+        folder.file(exportFileName(m, ext), ext === "pdf" ? await pdf!.buildPdf(m) : await buildDocx(m));
+        onProgress?.(++done, total);
+      }
     }
   }
-  return { blob: await zip.generateAsync({ type: "blob" }), name: `${name}_AllSets.zip` };
+  const suffix = format === "both" ? "" : `_${format.toUpperCase()}`;
+  return { blob: await zip.generateAsync({ type: "blob" }), name: `${name}_AllSets${suffix}.zip` };
 }

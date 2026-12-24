@@ -1,6 +1,6 @@
 import { marginPoints, type TemplateDesign } from "../../../shared/paper-design";
 import {
-  descriptivePerPageOptions, fillAnswerLines, maxAnswerLines, pageSizeOf, perPageLabel, validAnswerLines, answerLinesError,
+  answerFooterReserve, descriptivePerPageOptions, fillAnswerLines, maxAnswerLines, pageSizeOf, perPageLabel, validAnswerLines, answerLinesError,
 } from "../../../shared/paper-layout";
 import { Check, SelectField, TextField } from "../../components/ui";
 
@@ -9,6 +9,8 @@ export interface AnswerSpaceDraft {
   lines: boolean;
   perPage: number;
   linesPerQuestion: string;
+  /** Per-sheet layout: run the answer space to the end of the page, over the footer artwork. */
+  fillPage?: boolean;
 }
 
 export function answerSpaceError(draft: AnswerSpaceDraft): string | undefined {
@@ -16,27 +18,34 @@ export function answerSpaceError(draft: AnswerSpaceDraft): string | undefined {
 }
 
 export function answerSpacePayload(draft: AnswerSpaceDraft) {
-  return { lines: draft.lines, perPage: draft.perPage, linesPerQuestion: Number(draft.linesPerQuestion) || 4 };
+  return {
+    lines: draft.lines, perPage: draft.perPage, linesPerQuestion: Number(draft.linesPerQuestion) || 4,
+    fillPage: draft.perPage > 0 && draft.fillPage === true,
+  };
 }
 
 export function answerSpaceSummary(draft: AnswerSpaceDraft): string {
   const space = draft.lines ? "ruled lines" : "blank space";
   return draft.perPage === 0 ? `Continuous, ${draft.linesPerQuestion} ${draft.lines ? "lines" : "lines of blank space"} per question`
-    : `${perPageLabel(draft.perPage)}, ${space} filling the sheet`;
+    : `${perPageLabel(draft.perPage)}, ${space} ${draft.fillPage ? "to the end of the page (over the footer artwork)" : "filling the sheet"}`;
 }
 
 /** Answer space under descriptive questions: questions per sheet, and ruled lines or blank space. */
-export function AnswerSpaceFields({ value, onChange, pageSize, fontSize = 11, design }: {
+export function AnswerSpaceFields({ value, onChange, pageSize, fontSize = 11, design, hasFooterArtwork = false }: {
   value: AnswerSpaceDraft; onChange: (value: AnswerSpaceDraft) => void; pageSize: string; fontSize?: number; design?: TemplateDesign;
+  /** The chosen template prints footer artwork (for example the India flag), which the space normally stops above. */
+  hasFooterArtwork?: boolean;
 }): JSX.Element {
   const set = (patch: Partial<AnswerSpaceDraft>): void => onChange({ ...value, ...patch });
+  const fillPage = value.fillPage === true;
   const estimate = value.perPage > 0 ? fillAnswerLines({
     pageSize, fontSize, margin: marginPoints(design?.margins), lineSpacing: Number(design?.lineSpacing) || 1, perPage: value.perPage, stemChars: 120,
+    footerReserve: answerFooterReserve(hasFooterArtwork, fillPage), fill: fillPage ? 0.95 : 0.9,
   }) : 0;
   const sheet = pageSizeOf(pageSize).label.split(" (")[0];
   return (
     <div className="answer-space">
-      <div className="grid cols-2 align-end">
+      <div className="grid cols-2 align-start">
         <SelectField label="Descriptive questions per sheet" value={String(value.perPage)} onChange={(v) => set({ perPage: Number(v) })}
           options={descriptivePerPageOptions.map((n) => ({ value: String(n), label: n === 1 ? "1 per sheet (default)" : perPageLabel(n) }))}
           hint={value.perPage > 0 ? `Each group starts on a new ${sheet} sheet.` : "Questions follow each other without page breaks."} />
@@ -44,13 +53,26 @@ export function AnswerSpaceFields({ value, onChange, pageSize, fontSize = 11, de
           <TextField label={value.lines ? "Lines per question" : "Blank lines per question"} type="number" min={1} max={maxAnswerLines}
             value={value.linesPerQuestion} onChange={(linesPerQuestion) => set({ linesPerQuestion })} error={answerSpaceError(value)} />
         ) : (
-          <p className="small muted answer-space-estimate">
-            About <strong>{estimate}</strong> {value.lines ? "ruled lines" : "lines of blank space"} per question on {sheet}. Longer questions get fewer lines.
-          </p>
+          <div className="field">
+            <span className="label">Estimated answer space</span>
+            <p className="small muted answer-space-estimate">
+              About <strong>{estimate}</strong> {value.lines ? "ruled lines" : "lines of blank space"} per question on {sheet}. Longer questions get fewer lines.
+            </p>
+          </div>
         )}
       </div>
-      <Check label="Include answer lines" checked={value.lines} onChange={(lines) => set({ lines })} />
-      {!value.lines ? <p className="small muted">The answer space is left blank, without ruled lines.</p> : null}
+      <div className="check-group">
+        <Check label="Include answer lines" checked={value.lines} onChange={(lines) => set({ lines })} />
+        {!value.lines ? <p className="small muted check-hint">The answer space is left blank, without ruled lines.</p> : null}
+        {value.perPage > 0 ? <>
+          <Check label="Extend answer lines to the end of the page (over the footer logo or flag)" checked={fillPage}
+            onChange={(next) => set({ fillPage: next })} />
+          <p className="small muted check-hint">
+            {fillPage ? "Lines run down to the bottom margin and print over the footer artwork."
+              : "Lines stop above the footer artwork so it stays clear."}
+          </p>
+        </> : null}
+      </div>
     </div>
   );
 }

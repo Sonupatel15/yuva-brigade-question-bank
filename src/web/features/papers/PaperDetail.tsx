@@ -1,5 +1,9 @@
 import { useEffect, useState, type DragEvent } from "react";
-import { maxAnswerLines, maxPaperFooterLength, pageSizeNames, pageSizes, startingAnswerLines, type PageSize } from "../../../shared/paper-layout";
+import { paperBranding } from "../../../shared/paper-branding";
+import { labelLanguageOptions, type LabelLanguage } from "../../../shared/paper-labels";
+import {
+  maxAnswerLines, maxPaperFooterLength, pageSizeNames, pageSizes, questionBreakOptions, startingAnswerLines, type PageSize, type QuestionBreak,
+} from "../../../shared/paper-layout";
 import { Icon } from "../../components/icons";
 import { Badge, Button, Check, Dialog, Difficulty, ErrorState, FormError, Loading, PageHead, Pagination, Segmented, SelectField, StatusBadge, Tabs, TextField, useUi } from "../../components/ui";
 import { ApiError, del, errorMessage, get, patch, post, put } from "../../lib/api";
@@ -8,7 +12,7 @@ import { useApi, useListPage, useMediaQuery } from "../../lib/hooks";
 import { Link, navigate } from "../../lib/router";
 import { useResourceActions } from "../../lib/staffAccess";
 import type { Paper, PaperDetails, PaperItem, Question, RenderModel, Template } from "../../lib/types";
-import { buildDocx, buildZip, exportFileName, loadModel } from "../exports/docx";
+import { buildDocx, buildZip, bundleFolders, exportFileName, loadModel, type BundleFormat } from "../exports/docx";
 import { PaperPreview } from "../exports/PaperPreview";
 import { QuestionForm, type QuestionDraft } from "../questions/QuestionForm";
 import { QuestionPicker } from "../questions/QuestionPicker";
@@ -27,6 +31,7 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
   const [editItem, setEditItem] = useState<PaperItem | null>(null);
   const [adding, setAdding] = useState(false);
   const [editingDetails, setEditingDetails] = useState(false);
+  const [bundling, setBundling] = useState(false);
   const wide = useMediaQuery("(min-width: 1024px)");
   const { toast, confirm } = useUi();
   const getActions = useResourceActions("papers");
@@ -85,18 +90,6 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
       await post(`/papers/${paper.id}/exports`, { setCode: set, kind, format: "pdf" });
     });
   };
-  const zip = async (): Promise<void> => {
-    setBusy("zip");
-    try {
-      const z = await buildZip(paper.id, paper.sets);
-      downloadBlob(z.blob, z.name);
-      await post(`/papers/${paper.id}/exports`, { setCode: "A", kind: "bundle", format: "zip" });
-    } catch (e) {
-      toast(errorMessage(e), { tone: "error" });
-    } finally {
-      setBusy("");
-    }
-  };
   const reorder = async (section: "mcq" | "descriptive", ids: string[]): Promise<void> =>
     run("order", () => put<Paper>(`/papers/${paper.id}/order`, { section, itemIds: ids }));
   const move = (it: PaperItem, dir: -1 | 1): void => {
@@ -151,7 +144,7 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
         <div className="stat"><div className="n mono" style={{ fontSize: "1.1rem" }}>{paper.publicId}</div><div className="l">Paper ID (revision {paper.revision})</div></div>
         <div className="stat"><div className="n">{paper.mcqCount} + {paper.descriptiveCount}</div><div className="l">MCQ + descriptive</div></div>
         <div className="stat"><div className="n">{fmtMarks(paper.totalMarks)}</div><div className="l">Total marks</div></div>
-        <div className="stat"><div className="n">{paper.level || "-"}</div><div className="l">{paper.selectionMode} mode, level</div></div>
+        <div className="stat"><div className="n">{paper.sets.length}</div><div className="l">{paper.sets.length === 1 ? "Set (A)" : `Sets (A to ${paper.sets.at(-1)})`}</div></div>
       </div>
       {paper.generationNotes.length ? (
         <div className="alert info"><strong>Difficulty substitutions:</strong><ul>{paper.generationNotes.map((n, i) => <li key={i}>{n}</li>)}</ul></div>
@@ -161,20 +154,32 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
           Online sessions: {paper.rooms.map((r) => <span key={r.id} style={{ marginRight: 12 }}><Link to={`/sessions/${r.id}`}>{r.title}</Link> <span className="mono">{r.code}</span> <StatusBadge status={r.status} /></span>)}
         </div>
       ) : null}
-      <section className="card tight">
-        <div className="row between">
-          <div className="row">
-            <strong>Set</strong>
+      <section className="card tight download-bar" aria-label="Sets and downloads">
+        <div className="download-set">
+          <span className="label" id="set-picker-label">Set</span>
+          {paper.sets.length <= 8 ? (
             <Segmented label="Set" value={set} onChange={setSet} options={paper.sets.map((s) => ({ value: s, label: s }))} />
-          </div>
-          <div className="row">
-            <Button size="sm" icon="download" busy={busy === "docx-question_paper"} onClick={() => void download("question_paper")}>Paper DOCX</Button>
-            <Button size="sm" icon="download" busy={busy === "docx-answer_key"} onClick={() => void download("answer_key")}>Key DOCX</Button>
-            <Button size="sm" icon="download" busy={busy === "pdf-question_paper"} onClick={() => void pdf("question_paper")}>Paper PDF</Button>
-            <Button size="sm" icon="download" busy={busy === "pdf-answer_key"} onClick={() => void pdf("answer_key")}>Key PDF</Button>
-            {paper.sets.length > 1 ? <Button size="sm" icon="download" busy={busy === "zip"} onClick={() => void zip()}>All sets (ZIP)</Button> : null}
-          </div>
+          ) : (
+            <select aria-labelledby="set-picker-label" value={set} onChange={(e) => setSet(e.target.value)} className="set-select">
+              {paper.sets.map((s) => <option key={s} value={s}>Set {s}</option>)}
+            </select>
+          )}
         </div>
+        <div className="download-group" role="group" aria-label={`Question paper, set ${set}`}>
+          <span className="label">Question paper</span>
+          <Button size="sm" icon="download" busy={busy === "pdf-question_paper"} onClick={() => void pdf("question_paper")}>PDF</Button>
+          <Button size="sm" icon="download" busy={busy === "docx-question_paper"} onClick={() => void download("question_paper")}>DOCX</Button>
+        </div>
+        <div className="download-group" role="group" aria-label={`Answer key, set ${set}`}>
+          <span className="label">Answer key</span>
+          <Button size="sm" icon="download" busy={busy === "pdf-answer_key"} onClick={() => void pdf("answer_key")}>PDF</Button>
+          <Button size="sm" icon="download" busy={busy === "docx-answer_key"} onClick={() => void download("answer_key")}>DOCX</Button>
+        </div>
+        {paper.sets.length > 1 ? (
+          <div className="download-group">
+            <Button size="sm" variant="primary" icon="download" onClick={() => setBundling(true)}>All {paper.sets.length} sets (ZIP)</Button>
+          </div>
+        ) : null}
       </section>
       <Tabs value={view} onChange={setView} tabs={[
         { value: "paper", label: "Question paper" }, { value: "key", label: "Answer key" },
@@ -219,6 +224,7 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
       </p>
       {editItem ? <EditItemDialog paper={paper} item={editItem} onClose={() => setEditItem(null)} onSaved={(p) => { setPaper(p); setEditItem(null); toast("Question updated"); }} /> : null}
       {adding ? <AddDialog paper={paper} onClose={() => setAdding(false)} onSaved={(p) => { setPaper(p); setAdding(false); toast("Questions added"); }} /> : null}
+      {bundling ? <BundleDialog paper={paper} onClose={() => setBundling(false)} /> : null}
       {editingDetails ? <DetailsDialog paper={paper} onClose={() => setEditingDetails(false)} onSaved={(p) => { setPaper(p); setEditingDetails(false); toast("Details saved"); }} /> : null}
     </>
   );
@@ -375,11 +381,13 @@ function DetailsDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () 
   const [useUniformLines, setUseUniformLines] = useState(paper.answerLines !== undefined || !!paper.answerLayout);
   const lineError = useUniformLines ? answerSpaceError(space) : undefined;
   const template = templates.find((t) => t.id === tpl);
+  const templateLanguage = labelLanguageOptions.find((o) => o.value === (template?.settings.labelLanguage ?? "en"))?.label ?? "English";
+  const templateBreak: QuestionBreak = template?.settings.questionBreak ?? "keep";
   useEffect(() => {
     get<Template[]>("/templates").then(setTemplates).catch(() => undefined);
   }, []);
   return (
-    <Dialog title="Paper details" onClose={onClose} footer={<>
+    <Dialog title="Paper details" wide onClose={onClose} footer={<>
       <Button onClick={onClose}>Cancel</Button>
       <Button variant="primary" disabled={!!lineError} onClick={async () => {
         try {
@@ -403,7 +411,16 @@ function DetailsDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () 
         <SelectField label="Page size" value={pageSize} onChange={setPageSize}
           options={[{ value: "", label: `Template default (${template?.settings.pageSize ?? "A4"})` },
             ...pageSizeNames.map((name) => ({ value: name, label: pageSizes[name].label }))]} />
+        <SelectField label="Paper language (headings and labels)" value={d.labelLanguage ?? ""}
+          onChange={(v) => setD({ ...d, labelLanguage: (v || undefined) as LabelLanguage | undefined })}
+          options={[{ value: "", label: `Template default (${templateLanguage})` }, ...labelLanguageOptions.map((o) => ({ value: o.value, label: o.label }))]} />
+        <SelectField label="Questions near the end of a page" value={d.questionBreak ?? ""}
+          onChange={(v) => setD({ ...d, questionBreak: (v || undefined) as QuestionBreak | undefined })}
+          options={[{ value: "", label: `Template default (${templateBreak === "keep" ? "keep together" : "allow split"})` },
+            ...(Object.keys(questionBreakOptions) as QuestionBreak[]).map((key) => ({ value: key, label: questionBreakOptions[key] }))]} />
       </div>
+      <Check label="Show the set number on question papers and answer keys"
+        checked={d.showSetNumber ?? template?.settings.display.set === true} onChange={(v) => setD({ ...d, showSetNumber: v })} />
       <TextField label="Additional instructions" multiline value={d.instructions} onChange={(v) => setD({ ...d, instructions: v })} />
       <TextField label="Footer text (optional)" maxLength={maxPaperFooterLength} value={d.footerText ?? ""}
         onChange={(v) => setD({ ...d, footerText: v })} hint="Leave blank to use the template’s footer text. Text appears over the footer image when one is present." />
@@ -413,7 +430,56 @@ function DetailsDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () 
       ) : null}
       {useUniformLines ? (
         <AnswerSpaceFields value={space} onChange={setSpace} pageSize={pageSize || template?.settings.pageSize || "A4"}
-          fontSize={template?.settings.fontSize} design={template?.settings.design} />
+          fontSize={template?.settings.fontSize} design={template?.settings.design} hasFooterArtwork={!!template && !!paperBranding(template).footerArtwork} />
+      ) : null}
+    </Dialog>
+  );
+}
+
+/** Downloads every set and answer key as one ZIP with "Question Papers" and "Answer Keys" folders. */
+function BundleDialog({ paper, onClose }: { paper: Paper; onClose: () => void }): JSX.Element {
+  const [format, setFormat] = useState<BundleFormat>("pdf");
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const { toast } = useUi();
+  const busy = progress !== null;
+  const files = paper.sets.length * (format === "both" ? 2 : 1);
+  const start = async (): Promise<void> => {
+    setError(null);
+    setProgress({ done: 0, total: files * 2 });
+    try {
+      const z = await buildZip(paper.id, paper.sets, format, (done, total) => setProgress({ done, total }));
+      downloadBlob(z.blob, z.name);
+      await post(`/papers/${paper.id}/exports`, { setCode: paper.sets[0] ?? "A", kind: "bundle", format: "zip" });
+      toast(`Downloaded ${paper.sets.length} sets`);
+      onClose();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setProgress(null);
+    }
+  };
+  return (
+    <Dialog title={`Download all ${paper.sets.length} sets`} onClose={busy ? () => undefined : onClose} footer={<>
+      <Button disabled={busy} onClick={onClose}>Cancel</Button>
+      <Button variant="primary" icon="download" busy={busy} onClick={() => void start()}>Download ZIP</Button>
+    </>}>
+      <FormError error={error} />
+      <div className="field">
+        <span className="label">File format</span>
+        <Segmented label="File format" value={format} onChange={setFormat}
+          options={[{ value: "pdf", label: "PDF" }, { value: "docx", label: "Word (DOCX)" }, { value: "both", label: "PDF and DOCX" }]} />
+      </div>
+      <p className="small muted">The ZIP holds two folders:</p>
+      <ul className="bundle-tree small">
+        <li><strong>{bundleFolders.question_paper}/</strong> {files} file{files === 1 ? "" : "s"}, one {format === "both" ? "PDF and one DOCX" : format.toUpperCase()} per set</li>
+        <li><strong>{bundleFolders.answer_key}/</strong> {files} file{files === 1 ? "" : "s"}, one {format === "both" ? "PDF and one DOCX" : format.toUpperCase()} per set</li>
+      </ul>
+      {progress ? (
+        <div className="bundle-progress" role="status" aria-live="polite">
+          <div className="progress" aria-hidden="true"><div style={{ width: `${Math.round(progress.done / Math.max(1, progress.total) * 100)}%` }} /></div>
+          <span className="small muted">Preparing file {Math.min(progress.done + 1, progress.total)} of {progress.total}. Keep this tab open.</span>
+        </div>
       ) : null}
     </Dialog>
   );

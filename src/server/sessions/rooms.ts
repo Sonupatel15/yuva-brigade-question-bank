@@ -192,7 +192,7 @@ export async function getRoom(c: Context, roomId = c.param("id")) {
   await gradePending(c, roomId, 25);
   const room = await roomView(c, row);
   if (!room.canEdit) return room;
-  const sets = (await c.db.query("SELECT set_code FROM paper_sets WHERE paper_id = ? ORDER BY set_code", room.paperId))
+  const sets = (await c.db.query("SELECT set_code FROM paper_sets WHERE paper_id = ? ORDER BY length(set_code), set_code", room.paperId))
     .map((row) => str(row, "set_code"));
   return sets.length ? { ...room, paperSets: sets } : room;
 }

@@ -8,12 +8,31 @@ export const paperDisplayOptions = {
   subject: "Show subject",
   date: "Show date",
   time: "Show time limit",
-  set: "Show set label",
+  set: "Show set number (question paper and answer key)",
   maximumMarks: "Show maximum and section marks",
   candidateFields: "Show candidate fields",
   sectionHeadings: "Show section headings",
 } as const;
 export type PaperDisplay = Partial<Record<keyof typeof paperDisplayOptions, boolean>>;
+/** Display options that are off unless the template switches them on. All others are on unless switched off. */
+export const paperDisplayOffByDefault: ReadonlyArray<keyof typeof paperDisplayOptions> = ["set"];
+export function displayEnabled(display: PaperDisplay | undefined, key: keyof typeof paperDisplayOptions): boolean {
+  return paperDisplayOffByDefault.includes(key) ? display?.[key] === true : display?.[key] !== false;
+}
+
+// ---------- Page breaks inside a question ----------
+
+/**
+ * keep: a question, its options (and the start of its answer space) always stay on one page; if they do not fit,
+ *       the whole question moves to the next page.
+ * allow: a long question may start at the bottom of one page and continue on the next.
+ */
+export const questionBreakOptions = {
+  keep: "Keep each question with its options on one page",
+  allow: "Allow a question to continue on the next page",
+} as const;
+export type QuestionBreak = keyof typeof questionBreakOptions;
+export const isQuestionBreak = (value: unknown): value is QuestionBreak => value === "keep" || value === "allow";
 export const maxPaperFooterLength = 160;
 export const answerLinesError = `Enter a whole number from 1 to ${maxAnswerLines}.`;
 
@@ -52,9 +71,14 @@ export interface AnswerLayout {
   perPage: number;
   /** Lines per question in continuous layout. */
   linesPerQuestion: number;
+  /**
+   * Per-sheet layout only: run the answer space down to the bottom margin of the page, over the footer artwork,
+   * instead of stopping above it.
+   */
+  fillPage: boolean;
 }
 
-export const defaultAnswerLayout: AnswerLayout = { lines: true, perPage: defaultDescriptivePerPage, linesPerQuestion: startingAnswerLines };
+export const defaultAnswerLayout: AnswerLayout = { lines: true, perPage: defaultDescriptivePerPage, linesPerQuestion: startingAnswerLines, fillPage: false };
 
 export function perPageLabel(perPage: number): string {
   return perPage === 0 ? "Continuous (no page breaks)" : `${perPage} per sheet`;
@@ -73,6 +97,8 @@ export function linePitch(fontSize: number, lineSpacing = 1): number {
 export function fillAnswerLines(input: {
   pageSize: unknown; fontSize: number; margin: number; lineSpacing?: number; perPage: number;
   stemChars: number; headingLines?: number; footerReserve?: number;
+  /** Share of the estimated free space to fill. Lower values leave more room for error. */
+  fill?: number;
 }): number {
   const page = pageSizeOf(input.pageSize);
   const spacing = input.lineSpacing ?? 1;
@@ -83,8 +109,13 @@ export function fillAnswerLines(input: {
   const textLine = input.fontSize * 1.4 * spacing;
   const stemHeight = (Math.ceil(Math.max(1, input.stemChars) / charsPerLine) + 0.6) * textLine;
   const headingHeight = (input.headingLines ?? 0) * textLine * 1.2;
-  const lines = Math.floor(((share - stemHeight - headingHeight) * 0.9) / linePitch(input.fontSize, spacing));
+  const lines = Math.floor(((share - stemHeight - headingHeight) * (input.fill ?? 0.9)) / linePitch(input.fontSize, spacing));
   return Math.max(1, Math.min(maxFilledLines, lines));
+}
+
+/** Footer space kept free under per-sheet answer space, in points. */
+export function answerFooterReserve(hasFooterArtwork: boolean, fillPage: boolean): number {
+  return hasFooterArtwork && !fillPage ? 90 : 24;
 }
 
 /** Old papers stored only `answerLines`; treat them as continuous layout with that many lines. */
@@ -97,9 +128,10 @@ export function answerLayoutFrom(config: { answerLayout?: Partial<AnswerLayout> 
       lines: stored.lines !== false,
       perPage: Number.isInteger(perPage) && perPage >= 0 && perPage <= 4 ? perPage : defaultDescriptivePerPage,
       linesPerQuestion: Number.isInteger(lines) && lines >= 1 && lines <= maxAnswerLines ? lines : startingAnswerLines,
+      fillPage: stored.fillPage === true,
     };
   }
   const legacy = config?.answerLines;
-  if (legacy === undefined) return { lines: fallbackLines > 0, perPage: 0, linesPerQuestion: fallbackLines || startingAnswerLines };
-  return { lines: legacy > 0, perPage: 0, linesPerQuestion: legacy || startingAnswerLines };
+  if (legacy === undefined) return { lines: fallbackLines > 0, perPage: 0, linesPerQuestion: fallbackLines || startingAnswerLines, fillPage: false };
+  return { lines: legacy > 0, perPage: 0, linesPerQuestion: legacy || startingAnswerLines, fillPage: false };
 }

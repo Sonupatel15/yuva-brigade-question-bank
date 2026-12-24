@@ -231,12 +231,16 @@ export function Tabs<T extends string>({ value, onChange, tabs }: { value: T; on
 
 export function Dialog({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }): JSX.Element {
   const ref = useRef<HTMLDivElement>(null);
+  // Parents usually pass a new onClose function on every render. Keep the latest one in a ref so the
+  // effect below runs once per opening and does not move focus back to the first field on each render.
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
     const first = ref.current?.querySelector<HTMLElement>("input, select, textarea, button:not([data-close])");
     first?.focus();
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") close.current();
     };
     document.addEventListener("keydown", onKey);
     document.body.style.overflow = "hidden";
@@ -245,7 +249,7 @@ export function Dialog({ title, onClose, children, footer, wide }: { title: stri
       document.body.style.overflow = "";
       prev?.focus();
     };
-  }, [onClose]);
+  }, []);
   return (
     <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`dialog ${wide ? "wide" : ""}`} role="dialog" aria-modal="true" aria-label={title} ref={ref}>

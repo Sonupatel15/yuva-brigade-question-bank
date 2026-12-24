@@ -13,7 +13,9 @@ import {
 import { isAdmin, loadTemplate, personalTemplateId, registerTemplates, templateFromRow } from "./templates.ts";
 import { paperBranding } from "../../shared/paper-branding.ts";
 import { formatOptionLabel, lineSpacingFactor, marginPoints } from "../../shared/paper-design.ts";
-import { answerLayoutFrom, fillAnswerLines, isPageSize, type AnswerLayout } from "../../shared/paper-layout.ts";
+import { answerFooterReserve, answerLayoutFrom, fillAnswerLines, isPageSize, type AnswerLayout } from "../../shared/paper-layout.ts";
+import { fillLabel, isLabelLanguage, resolveLabels, sectionLetter } from "../../shared/paper-labels.ts";
+import { compareSetCodes, maxDistinctSets, nthPermutation, setCode, setLimitExplanation } from "../../shared/paper-sets.ts";
 
 type Option = { text: string; correct: boolean };
 export interface PaperItem {
@@ -172,26 +174,58 @@ function insertItem(c: Context, paperId: string, item: PaperItem): Statement {
   item.marks, item.difficulty, item.isPinned, item.isEdited, item.answerLines, now, now, item.negativeMark, item.language);
 }
 
+/** Above this many possible question orders, random shuffles practically never repeat; below it we enumerate. */
+const enumerableOrders = 5040;
+
+/**
+ * Question orders for every set. Set A keeps the paper order. When questions are shuffled, every set gets a
+ * question order no other set has, as long as mcq! x descriptive! allows it (option order is not counted).
+ */
+export function setOrders(seed: number, salt: number, sets: number, shuffle: boolean, mcqCount: number, descCount: number) {
+  const orders: Array<{ mcq: number[]; descriptive: number[] }> = [];
+  const seen = new Set<string>();
+  const key = (order: { mcq: number[]; descriptive: number[] }) => `${order.mcq.join(",")}|${order.descriptive.join(",")}`;
+  const total = maxDistinctSets(mcqCount, descCount, Number.MAX_SAFE_INTEGER);
+  const mcqOrders = maxDistinctSets(mcqCount, 0, Number.MAX_SAFE_INTEGER);
+  let spare: number[] | undefined;
+  for (let index = 0; index < sets; index++) {
+    const rng = new PaperRandom(BigInt(seed) + BigInt(index * 7919 + salt));
+    let order = { mcq: identity(mcqCount), descriptive: identity(descCount) };
+    if (index && shuffle) {
+      order = { mcq: rng.shuffle(identity(mcqCount)), descriptive: rng.shuffle(identity(descCount)) };
+      for (let attempt = 0; seen.has(key(order)) && attempt < 64; attempt++) {
+        order = { mcq: rng.shuffle(order.mcq), descriptive: rng.shuffle(order.descriptive) };
+      }
+      if (seen.has(key(order)) && total <= enumerableOrders && seen.size < total) {
+        // Few orders are possible: pick a random unused one from the full list.
+        spare ??= rng.shuffle(identity(total));
+        const next = spare.find((k) => !seen.has(key({ mcq: nthPermutation(mcqCount, k % mcqOrders), descriptive: nthPermutation(descCount, Math.floor(k / mcqOrders)) })));
+        if (next !== undefined) order = { mcq: nthPermutation(mcqCount, next % mcqOrders), descriptive: nthPermutation(descCount, Math.floor(next / mcqOrders)) };
+      }
+    }
+    seen.add(key(order));
+    orders.push(order);
+  }
+  return orders;
+}
+
 function setStatements(c: Context, paperId: string, seed: number, salt: number, config: Partial<GenerateInput> | undefined, items: PaperItem[]) {
   const { sets = 1, shuffleQuestions = true, shuffleOptions = false } = config ?? {};
-  return "ABCDE".slice(0, sets).split("").map((code, index) => {
+  const mcq = items.filter((item) => item.section === "mcq");
+  const desc = items.filter((item) => item.section === "descriptive");
+  const orders = setOrders(seed, salt, sets, shuffleQuestions, mcq.length, desc.length);
+  return orders.map((positions, index) => {
     const order = emptySet();
-    const rng = new PaperRandom(BigInt(seed) + BigInt(index * 7919 + salt));
-    const mcq = items.filter((item) => item.section === "mcq");
-    const desc = items.filter((item) => item.section === "descriptive");
-    if (index && shuffleQuestions) {
-      rng.shuffle(mcq);
-      rng.shuffle(desc);
-    }
-    for (const item of mcq) {
+    const rng = new PaperRandom(BigInt(seed) + BigInt(index * 7919 + salt) + 1n);
+    for (const item of positions.mcq.map((i) => mcq[i]!)) {
       order.mcq.push(item.id);
-      const positions = identity(item.options?.length ?? 0);
-      order.options[item.id] = index && shuffleOptions ? rng.shuffle(positions) : positions;
+      const options = identity(item.options?.length ?? 0);
+      order.options[item.id] = index && shuffleOptions ? rng.shuffle(options) : options;
     }
-    order.descriptive = desc.map((item) => item.id);
+    order.descriptive = positions.descriptive.map((i) => desc[i]!.id);
     return stmt(`INSERT INTO paper_sets(id, paper_id, set_code, order_json, created_at) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(paper_id, set_code) DO UPDATE SET order_json = excluded.order_json`,
-    id(), paperId, code, JSON.stringify(order), time(c));
+    id(), paperId, setCode(index), JSON.stringify(order), time(c));
   });
 }
 
@@ -261,6 +295,10 @@ async function generatePaper(c: Context, input: GenerateInput) {
     return questions.map((q, index) => snapshotItem(q, index + 1, seen.has(q.id), config.answerLines, config));
   });
   if (!items.length) throw invalid("mcqCount", "The paper needs at least one question");
+  const [, mcqTotal, descTotal] = totals(items);
+  if (config.sets > maxDistinctSets(mcqTotal, descTotal)) {
+    throw invalid("sets", `Too many sets: ${setLimitExplanation(mcqTotal, descTotal)} Reduce the number of sets or add questions.`);
+  }
   const key = id();
   const publicId = await nextPublicId(c);
   const now = time(c);
@@ -330,12 +368,12 @@ async function getPaper(c: Context, key: string): Promise<PaperView> {
   const paper = await loadPaper(c, key);
   const [items, sets, count] = await Promise.all([
     paperItems(c, key),
-    c.db.query("SELECT set_code FROM paper_sets WHERE paper_id = ? ORDER BY set_code", key),
+    c.db.query("SELECT set_code FROM paper_sets WHERE paper_id = ? ORDER BY length(set_code), set_code", key),
     c.db.one("SELECT COUNT(*) AS n FROM exports WHERE paper_id = ?", key),
     attachRooms(c, [paper]),
   ]);
   if (items.length) paper.items = items;
-  paper.sets = sets.map((row) => str(row, "set_code"));
+  paper.sets = sets.map((row) => str(row, "set_code")).sort(compareSetCodes);
   paper.exportCount = count ? num(count, "n") : 0;
   return paper;
 }
@@ -677,6 +715,9 @@ async function renderPaper(c: Context, paperId: string, setCode: string, kind: s
   // Papers made before answer layouts existed keep their per-question line counts.
   const layout = paper.config?.answerLayout ? answerLayoutFrom(paper.config) : undefined;
   const margin = marginPoints(design.margins);
+  const paperLanguage = isLabelLanguage(paper.details.labelLanguage) ? paper.details.labelLanguage : settings.labelLanguage;
+  const labels = resolveLabels(settings, paperLanguage);
+  const showSetNumber = paper.details.showSetNumber ?? settings.display.set === true;
   let number = 0;
   const section = (section: Section, title: string, instructions: string, keys: string[]) => {
     const rendered: RenderItem[] = [];
@@ -718,7 +759,8 @@ async function renderPaper(c: Context, paperId: string, setCode: string, kind: s
             const count = fillAnswerLines({
               pageSize, fontSize: settings.fontSize, margin, lineSpacing: lineSpacingFactor(design.lineSpacing), perPage: layout.perPage,
               stemChars: item.stem.length + 12, headingLines: firstSheet ? 2 + Math.ceil(instructions.length / 90) / layout.perPage : 0,
-              footerReserve: template.footerArtworkUrl || settings.letterhead === "yuva-brigade" ? 90 : 24,
+              footerReserve: answerFooterReserve(!!(template.footerArtworkUrl || settings.letterhead === "yuva-brigade"), layout.fillPage),
+              fill: layout.fillPage ? 0.95 : 0.9,
             });
             if (layout.lines) r.answerLines = count;
             else r.answerSpace = count;
@@ -736,7 +778,7 @@ async function renderPaper(c: Context, paperId: string, setCode: string, kind: s
     if (!rendered.length) return [];
     const showInstructions = section === "mcq" ? settings.display.mcqInstructions !== false : settings.display.descriptiveInstructions !== false;
     if (showInstructions && rendered.some((item) => (item.negativeMark ?? 0) > 0)) {
-      instructions = `${instructions}\nWrong answers lose the amount shown. Unanswered questions lose no marks.`.trim();
+      instructions = `${instructions}\n${labels.negativeMarking}`.trim();
     }
     return [{ key: section, title, instructions: showInstructions ? instructions.trim() : "", totalMarks: round2(rendered.reduce((n, r) => n + r.marks, 0)), items: rendered }];
   };
@@ -746,7 +788,9 @@ async function renderPaper(c: Context, paperId: string, setCode: string, kind: s
       ...paperBranding(template), institution: settings.institution, address: settings.address,
       headerLines: settings.headerLines, instructions: settings.instructions, footer: paper.details.footerText || settings.footer,
       pageNumbers: settings.pageNumbers, pageSize, fontSize: settings.fontSize, design,
-      optionLayout: settings.optionLayout, showMarks: settings.showMarks, candidateFields: settings.candidateFields, display: settings.display,
+      optionLayout: settings.optionLayout, showMarks: settings.showMarks, candidateFields: settings.candidateFields,
+      display: { ...settings.display, set: showSetNumber }, labels, labelLanguage: paperLanguage,
+      questionBreak: paper.details.questionBreak ?? settings.questionBreak,
     },
     paper: {
       title: paper.details.title, exam: paper.details.examName, class: paper.details.className, subject: paper.details.subject,
@@ -754,9 +798,11 @@ async function renderPaper(c: Context, paperId: string, setCode: string, kind: s
       instructions: paper.details.instructions,
     },
     sections: [
-      ...section("mcq", "Section A - Multiple Choice", settings.sectionAInstructions, order.mcq ?? []),
-      ...section("descriptive", `Section ${order.mcq?.length ? "B" : "A"} - Descriptive Questions`,
-        settings.sectionBInstructions, order.descriptive ?? []),
+      ...section("mcq", fillLabel(labels.mcqSection, { letter: sectionLetter(0, "mcqSection", settings, paperLanguage) }),
+        settings.sectionAInstructions, order.mcq ?? []),
+      ...section("descriptive", fillLabel(labels.descriptiveSection, {
+        letter: sectionLetter(order.mcq?.length ? 1 : 0, "descriptiveSection", settings, paperLanguage),
+      }), settings.sectionBInstructions, order.descriptive ?? []),
     ],
   };
 }

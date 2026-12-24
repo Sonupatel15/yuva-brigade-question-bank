@@ -489,3 +489,59 @@ table.rtable .stem { max-width: 560px; }
 .result-card { margin-bottom: 12px; }
 .result-card .stem { font-size: 1rem; }
 @media (max-width: 767px) { .player-top { gap: 8px; } .player-submit.btn { padding-inline: 12px; } }
+
+/* ---------- Form layout helpers ---------- */
+/* Fields in a grid line up by their labels; hints and errors below a field no longer push neighbours out of line. */
+.grid.align-start { align-items: start; }
+.form-section { margin-top: var(--sp-2); padding-top: var(--sp-4); border-top: 1px solid var(--border); }
+.check-group { display: grid; align-content: start; margin-bottom: var(--sp-3); }
+.check-group .check { min-height: 40px; }
+.check-hint { margin: -6px 0 6px 30px; }
+.plain-fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+
+/* ---------- Paper page: sets and downloads ---------- */
+.download-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; }
+.download-set, .download-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.download-bar .label { font-weight: 600; font-size: .875rem; color: var(--muted); }
+.download-group:last-child { margin-inline-start: auto; }
+.download-bar .seg button { min-height: 36px; padding: 0 12px; }
+.set-select { width: auto; min-width: 9rem; min-height: 36px; padding-block: 4px; }
+.bundle-tree { list-style: none; margin: 0 0 var(--sp-4); padding: 10px 14px; background: #f6f9fa; border: 1px solid var(--border); border-radius: var(--radius-sm); display: grid; gap: 4px; }
+.bundle-progress { display: grid; gap: 6px; }
+@media (max-width: 767px) {
+  .download-bar { align-items: flex-start; flex-direction: column; gap: 10px; }
+  .download-group:last-child { margin-inline-start: 0; }
+}
+
+/* ---------- Template editor ---------- */
+.template-actions { margin-bottom: var(--sp-3); }
+.template-save { position: sticky; bottom: 0; z-index: 4; margin: var(--sp-3) calc(-1 * var(--sp-5)) calc(-1 * var(--sp-5)); padding: 12px var(--sp-5);
+  background: color-mix(in srgb, var(--surface) 94%, transparent); border-top: 1px solid var(--border); border-radius: 0 0 var(--radius) var(--radius); backdrop-filter: blur(4px); }
+.label-table td { vertical-align: middle; }
+.label-table { table-layout: fixed; }
+.label-table th { white-space: normal; }
+.label-table th:first-child { width: 34%; }
+.label-table th:nth-child(2) { width: 28%; }
+.label-table td { padding-inline: 8px; }
+.label-table select, .label-table input { min-height: 40px; padding-block: 6px; }
+@media (max-width: 767px) { .label-table { table-layout: auto; } }
+
+/* ---------- Paper sheet details ---------- */
+.paper-sheet .exam-title { font-weight: 700; margin-top: 8px; font-size: 1.1em; }
+.paper-sheet .key-banner { font-weight: 700; margin-top: 4px; color: #a00; }
+.paper-sheet .general-instructions { margin: 10px 0; }
+.paper-sheet .sec h3 { gap: 12px; align-items: baseline; }
+.paper-sheet .sec h3 .sec-marks { white-space: nowrap; }
+.paper-sheet .sec-instructions { font-style: italic; margin: 4px 0 6px; }
+/* Wrapped option text lines up under the text, not under the (A) label. */
+.paper-sheet .opts .opt { display: flex; gap: 6px; min-width: 0; }
+.paper-sheet .opts .opt-label { flex: none; }
+.paper-sheet .opts .opt-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* "Allow a question to continue on the next page". The default keeps each question whole. */
+.paper-sheet.q-allow-break .q { break-inside: auto; page-break-inside: auto; }
+/* Segmented controls size to their buttons instead of stretching across the whole form column. */
+.seg { align-self: flex-start; max-width: 100%; }
+/* Section headings with a help icon: heading text and icon share one centred line. */
+.help-row { margin-top: var(--sp-2); margin-bottom: var(--sp-2); }
+.help-row > h3, .help-row > .label { margin: 0; }
+.field > .help-row { margin: 0; }

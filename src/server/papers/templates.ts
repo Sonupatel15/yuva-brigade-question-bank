@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { artworkPositions, watermarkLimits, yuvaArtwork, type ArtworkSlot } from "../../shared/paper-branding.ts";
-import { isPageSize, paperDisplayOptions, type PaperDisplay } from "../../shared/paper-layout.ts";
+import { isPageSize, paperDisplayOptions, type PaperDisplay, type QuestionBreak } from "../../shared/paper-layout.ts";
+import { labelKeys, maxLabelLength, normaliseLabelSettings, type LabelKey } from "../../shared/paper-labels.ts";
 import { defaultDesign, designPresets, normaliseDesign, type TemplateDesign } from "../../shared/paper-design.ts";
 
 const designPresetFor = (id: string) => ({ preset: id, ...designPresets.find((preset) => preset.id === id)?.design });
@@ -29,17 +30,24 @@ const settingsFields = z.object({
   pageNumbers: flag, pageSize: text, fontSize: int, optionLayout: text, showMarks: flag,
   candidateFields: texts, answerLines: int, showExplanationsInKey: flag, showNotesInKey: flag,
   design: z.unknown().optional(),
+  labelLanguage: text,
+  labels: z.partialRecord(z.enum(labelKeys), z.string().max(maxLabelLength)).default({}),
+  labelLanguages: z.partialRecord(z.enum(labelKeys), z.string()).default({}),
+  questionBreak: text,
 });
 function paperDisplayOptionsKeys() {
   return Object.keys(paperDisplayOptions) as (keyof PaperDisplay)[];
 }
 const settingsSchema = settingsFields.nullish().transform((v) => v ?? settingsFields.parse({}));
 type SettingsFields = z.output<typeof settingsFields>;
-type TemplateSettings = Omit<SettingsFields, "logoScale" | "headerLines" | "candidateFields" | "design"> & {
+type TemplateSettings = Omit<SettingsFields, "logoScale" | "headerLines" | "candidateFields" | "design" | "questionBreak" | "labels" | "labelLanguages"> & {
   logoScale?: number;
   headerLines: string[];
   candidateFields: string[];
   design: TemplateDesign;
+  questionBreak: QuestionBreak;
+  labels: Partial<Record<LabelKey, string>>;
+  labelLanguages: Partial<Record<LabelKey, string>>;
 };
 const inputSchema = z.object({ name: text, isDefault: flag, settings: settingsSchema, version: int });
 type TemplateInput = z.output<typeof inputSchema>;
@@ -55,6 +63,7 @@ export function defaultTemplateSettings(): Omit<TemplateSettings, "headerLines">
     footer: "", pageNumbers: true, pageSize: "A4", fontSize: 11, optionLayout: "vertical", showMarks: true,
     candidateFields: ["Name", "Roll No"], answerLines: 4, showExplanationsInKey: true, showNotesInKey: false,
     design: { ...defaultDesign },
+    labelLanguage: "en", labels: {}, labelLanguages: {}, questionBreak: "keep",
   };
 }
 
@@ -71,6 +80,8 @@ function normaliseSettings(settings: SettingsFields): TemplateSettings {
     optionLayout: settings.optionLayout === "grid" ? "grid" : "vertical",
     answerLines: settings.answerLines >= 0 && settings.answerLines <= 30 ? settings.answerLines : 4,
     headerLines: settings.headerLines ?? [], candidateFields: settings.candidateFields ?? [],
+    ...normaliseLabelSettings(settings),
+    questionBreak: settings.questionBreak === "allow" ? "allow" : "keep",
   };
 }
 
