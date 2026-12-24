@@ -14,8 +14,8 @@ import { isAdmin, loadTemplate, personalTemplateId, registerTemplates, templateF
 import { paperBranding } from "../../shared/paper-branding.ts";
 import { formatOptionLabel, lineSpacingFactor, marginPoints } from "../../shared/paper-design.ts";
 import { answerFooterReserve, answerLayoutFrom, fillAnswerLines, isPageSize, type AnswerLayout } from "../../shared/paper-layout.ts";
-import { fillLabel, isLabelLanguage, resolveLabels, sectionLetter } from "../../shared/paper-labels.ts";
-import { compareSetCodes, maxDistinctSets, nthPermutation, setCode, setLimitExplanation } from "../../shared/paper-sets.ts";
+import { fillLabel, isLabelLanguage, resolveCandidateField, resolveInstructionText, resolveLabels, sectionLetter } from "../../shared/paper-labels.ts";
+import { compareSetCodes, maxDistinctSets, maxPaperSets, nthPermutation, setCode, setLimitExplanation } from "../../shared/paper-sets.ts";
 
 type Option = { text: string; correct: boolean };
 export interface PaperItem {
@@ -76,6 +76,30 @@ export interface PaperView extends StaffAccess {
 }
 
 type SetOrder = { mcq: string[]; descriptive: string[]; options: Record<string, number[]> };
+type SetEntry = { setCode: string; order: SetOrder };
+interface PaperVersionSnapshot {
+  title: string;
+  details: PaperDetails;
+  templateId: string;
+  config: Partial<GenerateInput>;
+  negativeMarkOverride?: number;
+  items: PaperItem[];
+  sets: SetEntry[];
+  totalMarks: number;
+  mcqCount: number;
+  descriptiveCount: number;
+}
+export interface PaperVersionSummary {
+  versionNo: number;
+  summary: string;
+  createdAt: string;
+  createdBy?: string;
+  createdByName?: string;
+  totalMarks: number;
+  mcqCount: number;
+  descriptiveCount: number;
+  sets: string[];
+}
 const emptySet = (): SetOrder => ({ mcq: [], descriptive: [], options: {} });
 const emptyAccess: StaffAccess = { canShare: false, canEdit: false, canGrade: false };
 const optStr = (value: string | undefined) => value?.trim() || null;
@@ -209,7 +233,7 @@ export function setOrders(seed: number, salt: number, sets: number, shuffle: boo
   return orders;
 }
 
-function setStatements(c: Context, paperId: string, seed: number, salt: number, config: Partial<GenerateInput> | undefined, items: PaperItem[]) {
+function buildSetEntries(seed: number, salt: number, config: Partial<GenerateInput> | undefined, items: PaperItem[]): SetEntry[] {
   const { sets = 1, shuffleQuestions = true, shuffleOptions = false } = config ?? {};
   const mcq = items.filter((item) => item.section === "mcq");
   const desc = items.filter((item) => item.section === "descriptive");
@@ -223,10 +247,41 @@ function setStatements(c: Context, paperId: string, seed: number, salt: number, 
       order.options[item.id] = index && shuffleOptions ? rng.shuffle(options) : options;
     }
     order.descriptive = positions.descriptive.map((i) => desc[i]!.id);
-    return stmt(`INSERT INTO paper_sets(id, paper_id, set_code, order_json, created_at) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(paper_id, set_code) DO UPDATE SET order_json = excluded.order_json`,
-    id(), paperId, setCode(index), JSON.stringify(order), time(c));
+    return { setCode: setCode(index), order };
   });
+}
+
+function setStatementsFromEntries(c: Context, paperId: string, entries: SetEntry[], replaceAll = false): Statement[] {
+  const now = time(c);
+  return [
+    ...(replaceAll ? [stmt("DELETE FROM paper_sets WHERE paper_id = ?", paperId)] : []),
+    ...entries.map((entry) => stmt(`INSERT INTO paper_sets(id, paper_id, set_code, order_json, created_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(paper_id, set_code) DO UPDATE SET order_json = excluded.order_json`,
+    id(), paperId, entry.setCode, JSON.stringify(entry.order), now)),
+  ];
+}
+
+function insertVersionSnapshot(c: Context, paperId: string, versionNo: number, summary: string, snapshot: PaperVersionSnapshot): Statement {
+  return stmt(`INSERT INTO paper_versions(id, paper_id, version_no, summary, snapshot_json, created_at, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(paper_id, version_no) DO UPDATE SET summary = excluded.summary, snapshot_json = excluded.snapshot_json`,
+  id(), paperId, versionNo, summary, JSON.stringify(snapshot), time(c), c.actor.userId);
+}
+
+async function loadSetEntries(c: Context, paperId: string): Promise<SetEntry[]> {
+  const rows = await c.db.query("SELECT set_code, order_json FROM paper_sets WHERE paper_id = ? ORDER BY length(set_code), set_code", paperId);
+  return rows.map((row) => ({ setCode: str(row, "set_code"), order: json<SetOrder>(row, "order_json", emptySet()) }))
+    .sort((a, b) => compareSetCodes(a.setCode, b.setCode));
+}
+
+async function ensureInitialVersion(c: Context, paper: PaperView, items: PaperItem[]): Promise<Statement[]> {
+  const existing = await c.db.one("SELECT 1 FROM paper_versions WHERE paper_id = ? LIMIT 1", paper.id);
+  if (existing) return [];
+  const sets = await loadSetEntries(c, paper.id);
+  const [totalMarks, mcqCount, descriptiveCount] = totals(items);
+  return [insertVersionSnapshot(c, paper.id, paper.version, "Initial snapshot", {
+    title: paper.title, details: paper.details, templateId: paper.templateId, config: paper.config ?? {},
+    negativeMarkOverride: paper.negativeMarkOverride, items, sets, totalMarks, mcqCount, descriptiveCount,
+  })];
 }
 
 async function generatePaper(c: Context, input: GenerateInput) {
@@ -303,14 +358,21 @@ async function generatePaper(c: Context, input: GenerateInput) {
   const publicId = await nextPublicId(c);
   const now = time(c);
   const [total, mcq, descriptive] = totals(items);
+  const paperTitle = config.details.title || config.details.examName || publicId;
+  const setEntries = buildSetEntries(config.seed, 1, config, items);
+  const negOverride = config.negativeMarkMode === "percentage" ? undefined : config.negativeMarkOverride;
   await c.db.batch(stmt(`INSERT INTO papers(id, public_id, title, details_json, template_id, selection_mode, config_json, seed, status,
     total_marks, mcq_count, descriptive_count, generation_notes, created_at, created_by, updated_at, updated_by, negative_mark_override)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?)`, key, publicId, config.details.title || config.details.examName || publicId,
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?)`, key, publicId, paperTitle,
   JSON.stringify(config.details), config.templateId, config.selectionMode, JSON.stringify(config), config.seed,
   total, mcq, descriptive, JSON.stringify(notes), now, c.actor.userId, now, c.actor.userId,
-  config.negativeMarkMode === "percentage" ? null : config.negativeMarkOverride ?? null),
+  negOverride ?? null),
   ...items.map((item) => insertItem(c, key, item)),
-  ...setStatements(c, key, config.seed, 1, config, items),
+  ...setStatementsFromEntries(c, key, setEntries),
+  insertVersionSnapshot(c, key, 1, "Initial paper created", {
+    title: paperTitle, details: config.details, templateId: config.templateId, config,
+    negativeMarkOverride: negOverride, items, sets: setEntries, totalMarks: total, mcqCount: mcq, descriptiveCount: descriptive,
+  }),
   c.audit("papers.generate", "paper", key, undefined, { publicId, mode: config.selectionMode, mcq, descriptive, seed: config.seed }));
   return getPaper(c, key);
 }
@@ -482,20 +544,27 @@ async function editablePaper(c: Context, key: string) {
   return { paper, items: await paperItems(c, key) };
 }
 
-function afterItemsChanged(c: Context, paper: PaperView, items: PaperItem[], details: unknown): Statement[] {
+function afterItemsChanged(c: Context, paper: PaperView, items: PaperItem[], details: unknown, summary: string, initialSnapshot: Statement[]): Statement[] {
   sortItems(items);
   const positions: Record<Section, number> = { mcq: 0, descriptive: 0 };
   const updates: Statement[] = [];
   for (const item of items) {
     const position = ++positions[item.section];
     if (item.position !== position) {
+      item.position = position;
       updates.push(stmt("UPDATE paper_items SET position = ?, updated_at = ? WHERE id = ?", position, time(c), item.id));
     }
   }
   const [total, mcq, desc] = totals(items);
-  return [...updates, stmt(`UPDATE papers SET total_marks = ?, mcq_count = ?, descriptive_count = ?, updated_at = ?,
-    updated_by = ?, version = version + 1 WHERE id = ?`, total, mcq, desc, time(c), c.actor.userId, paper.id),
-  ...setStatements(c, paper.id, paper.seed, paper.version + 1, paper.config, items),
+  const nextVersion = paper.version + 1;
+  const setEntries = buildSetEntries(paper.seed, nextVersion, paper.config, items);
+  return [...initialSnapshot, ...updates, stmt(`UPDATE papers SET total_marks = ?, mcq_count = ?, descriptive_count = ?, updated_at = ?,
+    updated_by = ?, version = ? WHERE id = ?`, total, mcq, desc, time(c), c.actor.userId, nextVersion, paper.id),
+  ...setStatementsFromEntries(c, paper.id, setEntries),
+  insertVersionSnapshot(c, paper.id, nextVersion, summary, {
+    title: paper.title, details: paper.details, templateId: paper.templateId, config: paper.config ?? {},
+    negativeMarkOverride: paper.negativeMarkOverride, items, sets: setEntries, totalMarks: total, mcqCount: mcq, descriptiveCount: desc,
+  }),
   c.audit("papers.edit", "paper", paper.id, undefined, details)];
 }
 
@@ -503,11 +572,14 @@ const itemPatch = z.object({
   stem: z.string().nullish(), language: z.string().nullish(),
   options: z.array(z.object({ text, correct: flag })).nullish(),
   modelAnswer: z.string().nullish(), explanation: z.string().nullish(), notes: z.string().nullish(),
-  marks: z.number().nullish(), answerLines: answerLinesSchema.nullish(), alsoUpdateBank: flag,
+  marks: z.number().nullish(), negativeMark: z.number().min(0).max(100).nullish(),
+  difficulty: z.number().int().min(1).max(5).nullish(),
+  answerLines: answerLinesSchema.nullish(), alsoUpdateBank: flag,
 });
 
 async function updateItem(c: Context, paperId: string, key: string, input: z.output<typeof itemPatch>) {
   const { paper, items } = await editablePaper(c, paperId);
+  const initialSnapshot = await ensureInitialVersion(c, paper, items);
   const item = items.find((item) => item.id === key);
   if (!item) throw notFound("Item");
   if (input.stem != null) item.stem = input.stem.trim();
@@ -516,6 +588,8 @@ async function updateItem(c: Context, paperId: string, key: string, input: z.out
   if (input.explanation != null) item.explanation = input.explanation;
   if (input.notes != null) item.notes = input.notes;
   if (input.marks != null) item.marks = input.marks;
+  if (input.negativeMark != null && item.section === "mcq") item.negativeMark = round2(input.negativeMark);
+  if (input.difficulty != null) item.difficulty = input.difficulty;
   if (input.answerLines != null) {
     if (item.section !== "descriptive" || paper.config?.answerLines !== undefined) {
       throw invalid("answerLines", "Set answer lines for all descriptive questions in Paper details");
@@ -529,29 +603,36 @@ async function updateItem(c: Context, paperId: string, key: string, input: z.out
   };
   const valid = await validateQuestionInput(fields);
   if (item.marks === 0) throw invalid("marks", "Marks must be greater than 0");
-  if (input.marks != null && paper.config?.negativeMarkMode !== "percentage") checkItemDeduction(item, "marks");
+  if ((input.marks != null || input.negativeMark != null) && paper.config?.negativeMarkMode !== "percentage") {
+    checkItemDeduction(item, input.negativeMark != null ? "negativeMark" : "marks");
+  }
   item.type = valid.type;
   item.language = valid.language;
+  item.isEdited = true;
   if (input.alsoUpdateBank) {
     const current = await getQuestion(c, item.questionId, true);
     const updated = await updateQuestion(c, item.questionId, {
-      ...fields, type: current.type, language: item.language, difficulty: current.difficulty,
+      ...fields, type: current.type, language: item.language, difficulty: item.difficulty,
       version: current.version, status: current.status, scoringMode: current.scoringMode, source: current.source,
-      negativeMark: current.negativeMark, subject: current.subjects.join("; "), topic: current.topics.join("; "),
+      negativeMark: item.section === "mcq" ? item.negativeMark : current.negativeMark,
+      subject: current.subjects.join("; "), topic: current.topics.join("; "),
       tags: current.tags.map((tag) => tag.name),
     }, false);
     item.questionVersionNo = updated.version;
   }
   await c.db.batch(stmt(`UPDATE paper_items SET stem = ?, type = ?, options_json = ?, model_answer = ?, explanation = ?, notes = ?, marks = ?,
-    answer_lines = ?, is_edited = 1, question_version_no = ?, updated_at = ?, language = ? WHERE id = ?`,
+    negative_mark = ?, difficulty = ?, answer_lines = ?, is_edited = 1, question_version_no = ?, updated_at = ?, language = ? WHERE id = ?`,
   item.stem, item.type, isMCQ(item.type) ? JSON.stringify(item.options ?? null) : null,
-  optStr(item.modelAnswer), optStr(item.explanation), optStr(item.notes), item.marks, item.answerLines,
-  item.questionVersionNo, time(c), item.language, key), ...afterItemsChanged(c, paper, items, { item: key }));
+  optStr(item.modelAnswer), optStr(item.explanation), optStr(item.notes), item.marks,
+  paper.config?.negativeMarkMode === "percentage" ? 0 : item.negativeMark, item.difficulty, item.answerLines,
+  item.questionVersionNo, time(c), item.language, key),
+  ...afterItemsChanged(c, paper, items, { item: key }, `Edited ${item.section === "mcq" ? "MCQ" : "descriptive"} question #${item.position}`, initialSnapshot));
   return getPaper(c, paperId);
 }
 
 async function addItems(c: Context, paperId: string, keys: string[]) {
   const { paper, items } = await editablePaper(c, paperId);
+  const initialSnapshot = await ensureInitialVersion(c, paper, items);
   const seen = new Set(items.map((item) => item.questionId));
   const questions = await questionsByIds(c, keys);
   let lines = paper.answerLines;
@@ -573,22 +654,25 @@ async function addItems(c: Context, paperId: string, keys: string[]) {
     additions.push(insertItem(c, paperId, item));
   }
   if (!additions.length) throw invalid("questionIds", "The selected questions are already in the paper or no longer exist");
-  await c.db.batch(...additions, ...afterItemsChanged(c, paper, items, { added: additions.length }));
+  await c.db.batch(...additions, ...afterItemsChanged(c, paper, items, { added: additions.length }, `Added ${additions.length} question${additions.length === 1 ? "" : "s"}`, initialSnapshot));
   return getPaper(c, paperId);
 }
 
 async function removeItem(c: Context, paperId: string, key: string) {
   const { paper, items } = await editablePaper(c, paperId);
+  const initialSnapshot = await ensureInitialVersion(c, paper, items);
+  const removed = items.find((item) => item.id === key);
   const remaining = items.filter((item) => item.id !== key);
-  if (remaining.length === items.length) throw notFound("Item");
+  if (!removed) throw notFound("Item");
   if (!remaining.length) throw conflict("A paper needs at least one question");
   await c.db.batch(stmt("UPDATE paper_items SET deleted_at = ?, deleted_by = ? WHERE id = ?", time(c), c.actor.userId, key),
-    ...afterItemsChanged(c, paper, remaining, { removed: key }));
+    ...afterItemsChanged(c, paper, remaining, { removed: key }, `Removed ${removed.section === "mcq" ? "MCQ" : "descriptive"} question #${removed.position}`, initialSnapshot));
   return getPaper(c, paperId);
 }
 
 async function reorderPaper(c: Context, paperId: string, section: string, keys: string[]) {
   const { paper, items } = await editablePaper(c, paperId);
+  const initialSnapshot = await ensureInitialVersion(c, paper, items);
   const positions = new Map(keys.map((key, i) => [key, i + 1]));
   const selected = items.filter((item) => item.section === section);
   if (selected.length !== keys.length || selected.some((item) => !positions.has(item.id))) {
@@ -598,12 +682,13 @@ async function reorderPaper(c: Context, paperId: string, section: string, keys: 
     item.position = positions.get(item.id)!;
     return stmt("UPDATE paper_items SET position = ?, updated_at = ? WHERE id = ?", item.position, time(c), item.id);
   });
-  await c.db.batch(...updates, ...afterItemsChanged(c, paper, items, { reordered: section }));
+  await c.db.batch(...updates, ...afterItemsChanged(c, paper, items, { reordered: section }, `Reordered ${section === "mcq" ? "MCQ" : "descriptive"} section`, initialSnapshot));
   return getPaper(c, paperId);
 }
 
 async function replaceItem(c: Context, paperId: string, key: string, mode: string, questionId: string) {
   const { paper, items } = await editablePaper(c, paperId);
+  const initialSnapshot = await ensureInitialVersion(c, paper, items);
   const old = items.find((item) => item.id === key);
   if (!old) throw notFound("Item");
   const seen = new Set(items.map((item) => item.questionId));
@@ -632,7 +717,8 @@ async function replaceItem(c: Context, paperId: string, key: string, mode: strin
   item.answerLines = old.answerLines;
   items[items.indexOf(old)] = item;
   await c.db.batch(stmt("UPDATE paper_items SET deleted_at = ?, deleted_by = ? WHERE id = ?", time(c), c.actor.userId, key),
-    insertItem(c, paperId, item), ...afterItemsChanged(c, paper, items, { replaced: key, with: item.questionId }));
+    insertItem(c, paperId, item),
+    ...afterItemsChanged(c, paper, items, { replaced: key, with: item.questionId }, `Replaced ${old.section === "mcq" ? "MCQ" : "descriptive"} question #${old.position}`, initialSnapshot));
   return getPaper(c, paperId);
 }
 
@@ -656,41 +742,154 @@ async function copyPaper(c: Context, key: string, revise: boolean) {
   const now = time(c);
   const actor = c.actor.userId;
   for (const item of items) item.id = id();
+  const newDetails = { ...paper.details, title };
+  const newTitle = title || paper.details.examName || publicId;
+  const setEntries = buildSetEntries(paper.seed, 1, paper.config, items);
   await c.db.batch(stmt(`INSERT INTO papers(id, public_id, title, details_json, template_id, selection_mode, config_json, seed, status, revision,
     parent_paper_id, total_marks, mcq_count, descriptive_count, generation_notes, created_at, created_by, updated_at, updated_by, negative_mark_override)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  newId, publicId, title || paper.details.examName || publicId, JSON.stringify({ ...paper.details, title }), paper.templateId, paper.selectionMode,
+  newId, publicId, newTitle, JSON.stringify(newDetails), paper.templateId, paper.selectionMode,
   JSON.stringify(paper.config ?? {}), paper.seed, revision, paper.id, paper.totalMarks, paper.mcqCount,
   paper.descriptiveCount, JSON.stringify(paper.generationNotes), now, actor, now, actor, paper.negativeMarkOverride ?? null),
   ...items.map((item) => insertItem(c, newId, paper.config?.negativeMarkMode === "percentage" ? { ...item, negativeMark: 0 } : item)),
-  ...setStatements(c, newId, paper.seed, 1, paper.config, items),
+  ...setStatementsFromEntries(c, newId, setEntries),
+  insertVersionSnapshot(c, newId, 1, revise ? `Revision ${revision} created from ${paper.publicId}` : `Duplicated from ${paper.publicId}`, {
+    title: newTitle, details: newDetails, templateId: paper.templateId, config: paper.config ?? {},
+    negativeMarkOverride: paper.negativeMarkOverride, items, sets: setEntries,
+    totalMarks: paper.totalMarks, mcqCount: paper.mcqCount, descriptiveCount: paper.descriptiveCount,
+  }),
   c.audit(revise ? "papers.revise" : "papers.duplicate", "paper", newId, { from: paper.publicId }, { publicId }));
   return getPaper(c, newId);
 }
 
-async function updateDetails(c: Context, paperId: string, { details, templateId: template, answerLines: lines, answerLayout, pageSize }: z.output<typeof detailsInput>) {
+async function updateDetails(c: Context, paperId: string, input: z.output<typeof detailsInput>) {
+  const { details, templateId: template, answerLines: lines, answerLayout, pageSize, sets, shuffleQuestions, shuffleOptions, negativeMarkMode, negativeMarkOverride } = input;
   const answerLines = answerLayout ? (answerLayout.lines ? answerLayout.linesPerQuestion : 0) : lines;
-  const { paper } = await editablePaper(c, paperId);
+  const { paper, items } = await editablePaper(c, paperId);
+  const initialSnapshot = await ensureInitialVersion(c, paper, items);
   details.title = details.title.trim();
   details.examName = details.examName.trim();
   const title = details.title || details.examName || paper.publicId;
   const templateId = template || paper.templateId;
   await loadTemplate(c, templateId);
   const now = time(c);
+
+  const nextConfig: Partial<GenerateInput> = { ...(paper.config ?? {}) };
+  if (answerLines !== undefined) nextConfig.answerLines = answerLines;
+  if (answerLayout) nextConfig.answerLayout = answerLayout;
+  if (pageSize !== undefined) {
+    if (pageSize === "") delete nextConfig.pageSize;
+    else nextConfig.pageSize = pageSize;
+  }
+
+  let setsChanged = false;
+  if (sets !== undefined) {
+    const [, mcqTotal, descTotal] = totals(items);
+    const limit = maxDistinctSets(mcqTotal, descTotal);
+    if (sets < 1 || sets > limit) {
+      throw invalid("sets", `At most ${limit} set${limit === 1 ? "" : "s"}. ${setLimitExplanation(mcqTotal, descTotal)}`);
+    }
+    if (nextConfig.sets !== sets) setsChanged = true;
+    nextConfig.sets = sets;
+  }
+  if (shuffleQuestions !== undefined) {
+    if (nextConfig.shuffleQuestions !== shuffleQuestions) setsChanged = true;
+    nextConfig.shuffleQuestions = shuffleQuestions;
+  }
+  if (shuffleOptions !== undefined) {
+    if (nextConfig.shuffleOptions !== shuffleOptions) setsChanged = true;
+    nextConfig.shuffleOptions = shuffleOptions;
+  }
+
+  let nextNegOverride = paper.negativeMarkOverride;
+  const itemNegUpdates: Statement[] = [];
+  if (negativeMarkMode !== undefined) {
+    if (negativeMarkMode === "off") {
+      nextConfig.negativeMarkMode = "absolute";
+      nextConfig.negativeMarkOverride = 0;
+      nextNegOverride = 0;
+      for (const item of items) {
+        if (item.section === "mcq") {
+          item.negativeMark = 0;
+          itemNegUpdates.push(stmt("UPDATE paper_items SET negative_mark = 0, updated_at = ? WHERE id = ?", now, item.id));
+        }
+      }
+    } else if (negativeMarkMode === "question") {
+      nextConfig.negativeMarkMode = "absolute";
+      delete nextConfig.negativeMarkOverride;
+      nextNegOverride = undefined;
+      const bank = await questionsByIds(c, items.filter((i) => i.section === "mcq").map((i) => i.questionId));
+      for (const item of items) {
+        if (item.section === "mcq") {
+          const bankDed = bank.get(item.questionId)?.negativeMark ?? 0;
+          item.negativeMark = bankDed;
+          checkItemDeduction(item, "negativeMarkOverride");
+          itemNegUpdates.push(stmt("UPDATE paper_items SET negative_mark = ?, updated_at = ? WHERE id = ?", bankDed, now, item.id));
+        }
+      }
+    } else if (negativeMarkMode === "percentage") {
+      const pct = negativeMarkOverride ?? 0;
+      if (pct < 0 || pct > 100 || Math.abs(pct - round2(pct)) > 1e-9) {
+        throw invalid("negativeMarkOverride", "Enter a deduction from 0 to 100 percent, with at most two decimal places");
+      }
+      nextConfig.negativeMarkMode = "percentage";
+      nextConfig.negativeMarkOverride = pct;
+      nextNegOverride = undefined;
+      for (const item of items) {
+        if (item.section === "mcq") {
+          item.negativeMark = round2(item.marks * pct / 100);
+          itemNegUpdates.push(stmt("UPDATE paper_items SET negative_mark = 0, updated_at = ? WHERE id = ?", now, item.id));
+        }
+      }
+    } else {
+      const amount = negativeMarkOverride ?? 0;
+      if (amount < 0 || amount > 100 || Math.abs(amount - round2(amount)) > 1e-9) {
+        throw invalid("negativeMarkOverride", "Enter a deduction from 0 to 100 marks, with at most two decimal places");
+      }
+      nextConfig.negativeMarkMode = "absolute";
+      nextConfig.negativeMarkOverride = amount;
+      nextNegOverride = amount;
+      for (const item of items) {
+        if (item.section === "mcq") {
+          item.negativeMark = amount;
+          checkItemDeduction(item, "negativeMarkOverride");
+          itemNegUpdates.push(stmt("UPDATE paper_items SET negative_mark = ?, updated_at = ? WHERE id = ?", amount, now, item.id));
+        }
+      }
+    }
+  }
+
   const layout = answerLines === undefined ? [] : [
     stmt("UPDATE paper_items SET answer_lines = ?, updated_at = ? WHERE paper_id = ? AND section = 'descriptive' AND deleted_at IS NULL",
       answerLines, now, paperId),
   ];
-  const updated = await c.db.guarded(stmt(`UPDATE papers SET title = ?, details_json = ?, template_id = ?, updated_at = ?, updated_by = ?,
-    config_json = CASE WHEN ? IS NULL THEN config_json ELSE json_set(COALESCE(config_json, '{}'), '$.answerLines', ?) END,
-    version = version + 1 WHERE id = ? AND version = ? AND deleted_at IS NULL`,
-  title, JSON.stringify(details), templateId, now, c.actor.userId, answerLines ?? null, answerLines ?? null, paperId, paper.version),
-  ...layout,
-  ...(answerLayout ? [stmt("UPDATE papers SET config_json = json_set(COALESCE(config_json, '{}'), '$.answerLayout', json(?)) WHERE id = ?",
-    JSON.stringify(answerLayout), paperId)] : []),
-  ...(pageSize !== undefined ? [stmt(`UPDATE papers SET config_json = CASE WHEN ? = '' THEN json_remove(COALESCE(config_json, '{}'), '$.pageSize')
-    ELSE json_set(COALESCE(config_json, '{}'), '$.pageSize', ?) END WHERE id = ?`, pageSize, pageSize, paperId)] : []),
-  c.audit("papers.edit", "paper", paperId, paper.details, { ...details, answerLines, answerLayout, pageSize }));
+  if (answerLines !== undefined) {
+    for (const item of items) {
+      if (item.section === "descriptive") item.answerLines = answerLines;
+    }
+  }
+
+  const nextVersion = paper.version + 1;
+  const setEntries = setsChanged
+    ? buildSetEntries(paper.seed, nextVersion, nextConfig, items)
+    : await loadSetEntries(c, paperId);
+  const [totalMarks, mcqCount, descriptiveCount] = totals(items);
+
+  const updated = await c.db.guarded(
+    stmt(`UPDATE papers SET title = ?, details_json = ?, template_id = ?, config_json = ?, negative_mark_override = ?,
+      updated_at = ?, updated_by = ?, version = ? WHERE id = ? AND version = ? AND deleted_at IS NULL`,
+    title, JSON.stringify(details), templateId, JSON.stringify(nextConfig), nextNegOverride ?? null,
+    now, c.actor.userId, nextVersion, paperId, paper.version),
+    ...initialSnapshot,
+    ...layout,
+    ...itemNegUpdates,
+    ...(setsChanged ? setStatementsFromEntries(c, paperId, setEntries, true) : []),
+    insertVersionSnapshot(c, paperId, nextVersion, setsChanged ? "Updated paper details and sets" : "Updated paper details and parameters", {
+      title, details, templateId, config: nextConfig, negativeMarkOverride: nextNegOverride,
+      items, sets: setEntries, totalMarks, mcqCount, descriptiveCount,
+    }),
+    c.audit("papers.edit", "paper", paperId, paper.details, { ...details, answerLines, answerLayout, pageSize, sets, shuffleQuestions, shuffleOptions, negativeMarkMode, negativeMarkOverride }),
+  );
   if (!updated) throw conflict("This paper changed while you were editing it. Reload and try again.");
   return getPaper(c, paperId);
 }
@@ -701,13 +900,16 @@ type RenderItem = {
   options?: { label: string; text: string }[]; answerLines?: number; answerSpace?: number; pageBreakBefore?: boolean; answer?: RenderAnswer;
 };
 
-async function renderPaper(c: Context, paperId: string, setCode: string, kind: string) {
+async function buildRenderModel(
+  c: Context,
+  paper: Pick<PaperView, "publicId" | "details" | "templateId" | "config" | "totalMarks">,
+  itemList: PaperItem[],
+  order: SetOrder,
+  setCode: string,
+  kind: string,
+) {
   if (kind !== "question_paper" && kind !== "answer_key") throw invalid("kind", "kind must be question_paper or answer_key");
-  const paper = await loadPaper(c, paperId);
-  const set = await c.db.one("SELECT order_json FROM paper_sets WHERE paper_id = ? AND set_code = ?", paperId, setCode);
-  if (!set) throw notFound("Set");
-  const order = json<SetOrder>(set, "order_json", emptySet());
-  const items = new Map((await paperItems(c, paperId)).map((item) => [item.id, item]));
+  const items = new Map(itemList.map((item) => [item.id, item]));
   const template = templateFromRow(await loadTemplate(c, paper.templateId));
   const settings = template.settings;
   const design = settings.design;
@@ -718,6 +920,14 @@ async function renderPaper(c: Context, paperId: string, setCode: string, kind: s
   const paperLanguage = isLabelLanguage(paper.details.labelLanguage) ? paper.details.labelLanguage : settings.labelLanguage;
   const labels = resolveLabels(settings, paperLanguage);
   const showSetNumber = paper.details.showSetNumber ?? settings.display.set === true;
+  const resolvedGeneralInstructions = resolveInstructionText(settings.instructions, "general", paperLanguage);
+  const resolvedMcqInstructions = paper.details.mcqInstructions !== undefined
+    ? paper.details.mcqInstructions.trim()
+    : resolveInstructionText(settings.sectionAInstructions, "mcq", paperLanguage);
+  const resolvedDescInstructions = paper.details.descriptiveInstructions !== undefined
+    ? paper.details.descriptiveInstructions.trim()
+    : resolveInstructionText(settings.sectionBInstructions, "descriptive", paperLanguage);
+  const resolvedCandidateFields = settings.candidateFields.map((field) => resolveCandidateField(field, paperLanguage));
   let number = 0;
   const section = (section: Section, title: string, instructions: string, keys: string[]) => {
     const rendered: RenderItem[] = [];
@@ -733,18 +943,18 @@ async function renderPaper(c: Context, paperId: string, setCode: string, kind: s
         const options = item.options ?? [];
         let positions = order.options?.[key];
         if (positions?.length !== options.length || positions?.some((i) => !options[i])) positions = identity(options.length);
-        const labels: string[] = [];
-        const texts: string[] = [];
+        const optLabels: string[] = [];
+        const optTexts: string[] = [];
         r.options = positions?.length ? positions.map((original, i) => {
           const label = formatOptionLabel(i, design.optionLabels);
           const option = options[original]!;
           if (option.correct && kind === "answer_key") {
-            labels.push(label);
-            texts.push(`${label}. ${option.text}`);
+            optLabels.push(label);
+            optTexts.push(`${label}. ${option.text}`);
           }
           return { label, text: option.text };
         }) : undefined;
-        answer = { labels: labels.length ? labels : undefined, text: texts.join("; ") };
+        answer = { labels: optLabels.length ? optLabels : undefined, text: optTexts.join("; ") };
       } else {
         if (kind === "question_paper") {
           if (!layout) r.answerLines = (paper.config?.answerLines ?? item.answerLines) || undefined;
@@ -786,9 +996,9 @@ async function renderPaper(c: Context, paperId: string, setCode: string, kind: s
     kind, setCode, publicId: paper.publicId,
     template: {
       ...paperBranding(template), institution: settings.institution, address: settings.address,
-      headerLines: settings.headerLines, instructions: settings.instructions, footer: paper.details.footerText || settings.footer,
+      headerLines: settings.headerLines, instructions: resolvedGeneralInstructions, footer: paper.details.footerText || settings.footer,
       pageNumbers: settings.pageNumbers, pageSize, fontSize: settings.fontSize, design,
-      optionLayout: settings.optionLayout, showMarks: settings.showMarks, candidateFields: settings.candidateFields,
+      optionLayout: settings.optionLayout, showMarks: settings.showMarks, candidateFields: resolvedCandidateFields,
       display: { ...settings.display, set: showSetNumber }, labels, labelLanguage: paperLanguage,
       questionBreak: paper.details.questionBreak ?? settings.questionBreak,
     },
@@ -799,12 +1009,119 @@ async function renderPaper(c: Context, paperId: string, setCode: string, kind: s
     },
     sections: [
       ...section("mcq", fillLabel(labels.mcqSection, { letter: sectionLetter(0, "mcqSection", settings, paperLanguage) }),
-        settings.sectionAInstructions, order.mcq ?? []),
+        resolvedMcqInstructions, order.mcq ?? []),
       ...section("descriptive", fillLabel(labels.descriptiveSection, {
         letter: sectionLetter(order.mcq?.length ? 1 : 0, "descriptiveSection", settings, paperLanguage),
-      }), settings.sectionBInstructions, order.descriptive ?? []),
+      }), resolvedDescInstructions, order.descriptive ?? []),
     ],
   };
+}
+
+async function renderPaper(c: Context, paperId: string, setCode: string, kind: string) {
+  if (kind !== "question_paper" && kind !== "answer_key") throw invalid("kind", "kind must be question_paper or answer_key");
+  const paper = await loadPaper(c, paperId);
+  const set = await c.db.one("SELECT order_json FROM paper_sets WHERE paper_id = ? AND set_code = ?", paperId, setCode);
+  if (!set) throw notFound("Set");
+  const order = json<SetOrder>(set, "order_json", emptySet());
+  const items = await paperItems(c, paperId);
+  return buildRenderModel(c, paper, items, order, setCode, kind);
+}
+
+async function listPaperVersions(c: Context, paperId: string): Promise<PaperVersionSummary[]> {
+  const paper = await loadPaper(c, paperId);
+  const rows = await c.db.query(`SELECT pv.version_no, pv.summary, pv.snapshot_json, pv.created_at, pv.created_by, u.full_name AS created_by_name
+    FROM paper_versions pv LEFT JOIN users u ON u.id = pv.created_by
+    WHERE pv.paper_id = ? ORDER BY pv.version_no DESC`, paperId);
+  if (!rows.length) {
+    const sets = await c.db.query("SELECT set_code FROM paper_sets WHERE paper_id = ? ORDER BY length(set_code), set_code", paperId);
+    return [{
+      versionNo: paper.version, summary: "Current version", createdAt: paper.updatedAt,
+      createdBy: paper.createdBy, createdByName: paper.createdByName,
+      totalMarks: paper.totalMarks, mcqCount: paper.mcqCount, descriptiveCount: paper.descriptiveCount,
+      sets: sets.map((row) => str(row, "set_code")).sort(compareSetCodes),
+    }];
+  }
+  return rows.map((row) => {
+    const snap = json<PaperVersionSnapshot>(row, "snapshot_json", {
+      title: paper.title, details: paper.details, templateId: paper.templateId, config: {},
+      items: [], sets: [], totalMarks: paper.totalMarks, mcqCount: paper.mcqCount, descriptiveCount: paper.descriptiveCount,
+    });
+    return {
+      versionNo: num(row, "version_no"),
+      summary: str(row, "summary"),
+      createdAt: str(row, "created_at"),
+      createdBy: str(row, "created_by") || undefined,
+      createdByName: str(row, "created_by_name") || undefined,
+      totalMarks: snap.totalMarks,
+      mcqCount: snap.mcqCount,
+      descriptiveCount: snap.descriptiveCount,
+      sets: (snap.sets ?? []).map((entry) => entry.setCode).sort(compareSetCodes),
+    };
+  });
+}
+
+async function loadPaperVersionSnapshot(c: Context, paperId: string, versionNo: number): Promise<{ paper: PaperView; snapshot: PaperVersionSnapshot }> {
+  const paper = await loadPaper(c, paperId);
+  const row = await c.db.one("SELECT snapshot_json FROM paper_versions WHERE paper_id = ? AND version_no = ?", paperId, versionNo);
+  if (!row) throw notFound("Paper version");
+  const snapshot = json<PaperVersionSnapshot>(row, "snapshot_json", null as unknown as PaperVersionSnapshot);
+  if (!snapshot) throw notFound("Paper version");
+  return { paper, snapshot };
+}
+
+async function renderPaperVersion(c: Context, paperId: string, versionNo: number, setCode: string, kind: string) {
+  const { paper, snapshot } = await loadPaperVersionSnapshot(c, paperId, versionNo);
+  const entry = snapshot.sets.find((s) => s.setCode === setCode) ?? snapshot.sets[0];
+  if (!entry) throw notFound("Set");
+  return buildRenderModel(c, {
+    publicId: paper.publicId, details: snapshot.details, templateId: snapshot.templateId,
+    config: snapshot.config, totalMarks: snapshot.totalMarks,
+  }, snapshot.items, entry.order, entry.setCode, kind);
+}
+
+async function restorePaperVersion(c: Context, paperId: string, versionNo: number) {
+  const { paper, items: currentItems } = await editablePaper(c, paperId);
+  const initialSnapshot = await ensureInitialVersion(c, paper, currentItems);
+  const row = await c.db.one("SELECT snapshot_json FROM paper_versions WHERE paper_id = ? AND version_no = ?", paperId, versionNo);
+  if (!row) throw notFound("Paper version");
+  const snapshot = json<PaperVersionSnapshot>(row, "snapshot_json", null as unknown as PaperVersionSnapshot);
+  if (!snapshot || !snapshot.items.length) throw notFound("Paper version");
+
+  const now = time(c);
+  const nextVersion = paper.version + 1;
+  // Remap item IDs so restored items never collide with soft-deleted rows in paper_items.
+  const idMap = new Map<string, string>();
+  const restoredItems: PaperItem[] = snapshot.items.map((item) => {
+    const freshId = id();
+    idMap.set(item.id, freshId);
+    return { ...item, id: freshId };
+  });
+  const restoredSets: SetEntry[] = snapshot.sets.map((entry) => ({
+    setCode: entry.setCode,
+    order: {
+      mcq: entry.order.mcq.map((oldId) => idMap.get(oldId) ?? oldId),
+      descriptive: entry.order.descriptive.map((oldId) => idMap.get(oldId) ?? oldId),
+      options: Object.fromEntries(Object.entries(entry.order.options ?? {}).map(([oldId, perm]) => [idMap.get(oldId) ?? oldId, perm])),
+    },
+  }));
+  const [totalMarks, mcqCount, descriptiveCount] = totals(restoredItems);
+  await c.db.batch(
+    ...initialSnapshot,
+    stmt("UPDATE paper_items SET deleted_at = ?, deleted_by = ? WHERE paper_id = ? AND deleted_at IS NULL", now, c.actor.userId, paperId),
+    ...restoredItems.map((item) => insertItem(c, paperId, snapshot.config?.negativeMarkMode === "percentage" ? { ...item, negativeMark: 0 } : item)),
+    stmt(`UPDATE papers SET title = ?, details_json = ?, template_id = ?, config_json = ?, negative_mark_override = ?,
+      total_marks = ?, mcq_count = ?, descriptive_count = ?, updated_at = ?, updated_by = ?, version = ? WHERE id = ?`,
+    snapshot.title, JSON.stringify(snapshot.details), snapshot.templateId, JSON.stringify(snapshot.config ?? {}),
+    snapshot.negativeMarkOverride ?? null, totalMarks, mcqCount, descriptiveCount, now, c.actor.userId, nextVersion, paperId),
+    ...setStatementsFromEntries(c, paperId, restoredSets, true),
+    insertVersionSnapshot(c, paperId, nextVersion, `Restored version ${versionNo}`, {
+      title: snapshot.title, details: snapshot.details, templateId: snapshot.templateId, config: snapshot.config ?? {},
+      negativeMarkOverride: snapshot.negativeMarkOverride, items: restoredItems, sets: restoredSets,
+      totalMarks, mcqCount, descriptiveCount,
+    }),
+    c.audit("papers.restore_version", "paper", paperId, { fromVersion: paper.version }, { restoredVersion: versionNo, newVersion: nextVersion }),
+  );
+  return getPaper(c, paperId);
 }
 
 const exportInput = z.object({ setCode: text, kind: text, format: text });
@@ -821,6 +1138,11 @@ async function recordExport(c: Context, paperId: string, input: z.output<typeof 
 const detailsInput = z.object({
   details: detailsSchema, templateId: text, answerLines: answerLinesSchema.optional(),
   answerLayout: answerLayoutSchema.optional(), pageSize: z.union([pageSizeSchema, z.literal("")]).optional(),
+  sets: z.number().int().min(1).max(maxPaperSets).optional(),
+  shuffleQuestions: z.boolean().optional(),
+  shuffleOptions: z.boolean().optional(),
+  negativeMarkMode: z.enum(["off", "absolute", "percentage", "question"]).optional(),
+  negativeMarkOverride: z.number().min(0).max(100).optional(),
 });
 const questionIdsInput = z.object({ questionIds: texts });
 const orderInput = z.object({ section: text, itemIds: texts });
@@ -844,6 +1166,17 @@ export function registerPapers(router: Router) {
   router.route("POST", `${paper}/finalise`, "staff", (c) => finalisePaper(c, c.param("id")));
   router.route("POST", `${paper}/duplicate`, "staff", (c) => copyPaper(c, c.param("id"), false));
   router.route("POST", `${paper}/revise`, "staff", (c) => copyPaper(c, c.param("id"), true));
+  router.route("GET", `${paper}/versions`, "staff", (c) => listPaperVersions(c, c.param("id")));
+  router.route("GET", `${paper}/versions/:versionNo/render-model`, "staff", (c) => {
+    const versionNo = queryInt(c.param("versionNo"));
+    if (versionNo < 1) throw invalid("versionNo", "Invalid version number");
+    return renderPaperVersion(c, c.param("id"), versionNo, c.q("set").toUpperCase() || "A", c.q("kind"));
+  });
+  router.route("POST", `${paper}/versions/:versionNo/restore`, "staff", (c) => {
+    const versionNo = queryInt(c.param("versionNo"));
+    if (versionNo < 1) throw invalid("versionNo", "Invalid version number");
+    return restorePaperVersion(c, c.param("id"), versionNo);
+  });
   router.route("POST", `${paper}/items`, "staff", async (c) =>
     addItems(c, c.param("id"), parse(questionIdsInput, (await c.body()) ?? {}).questionIds ?? []));
   router.route("PATCH", item, "staff", async (c) => updateItem(c, c.param("id"), c.param("itemId"), parse(itemPatch, (await c.body()) ?? {})));

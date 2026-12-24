@@ -131,6 +131,61 @@ const hindi: PaperLabels = {
 
 export const builtinLabels: Record<LabelLanguage, PaperLabels> = { en: english, kn: kannada, hi: hindi };
 
+/** Built-in default instructions per language. Used automatically when a template keeps the default text. */
+export const builtinInstructions: Record<LabelLanguage, { general: string; mcq: string; descriptive: string }> = {
+  en: {
+    general: "1. Answer all questions.\n2. Write your name and roll number clearly.\n3. Marks are shown against each question.",
+    mcq: "Choose the correct option. Where a question says so, more than one option may be correct.",
+    descriptive: "Answer in your own words. Marks depend on accuracy and completeness.",
+  },
+  kn: {
+    general: "1. ಎಲ್ಲಾ ಪ್ರಶ್ನೆಗಳಿಗೆ ಉತ್ತರಿಸಿ.\n2. ನಿಮ್ಮ ಹೆಸರು ಮತ್ತು ರೋಲ್ ಸಂಖ್ಯೆಯನ್ನು ಸ್ಪಷ್ಟವಾಗಿ ಬರೆಯಿರಿ.\n3. ಪ್ರತಿ ಪ್ರಶ್ನೆಯ ಎದುರು ಅಂಕಗಳನ್ನು ತೋರಿಸಲಾಗಿದೆ.",
+    mcq: "ಸರಿಯಾದ ಆಯ್ಕೆಯನ್ನು ಆರಿಸಿ. ಪ್ರಶ್ನೆಯಲ್ಲಿ ತಿಳಿಸಿದ್ದರೆ ಒಂದಕ್ಕಿಂತ ಹೆಚ್ಚು ಆಯ್ಕೆಗಳು ಸರಿಯಾಗಿರಬಹುದು.",
+    descriptive: "ನಿಮ್ಮ ಸ್ವಂತ ಮಾತುಗಳಲ್ಲಿ ಉತ್ತರಿಸಿ. ನಿಖರತೆ ಮತ್ತು ಸಂಪೂರ್ಣತೆಯ ಆಧಾರದ ಮೇಲೆ ಅಂಕಗಳನ್ನು ನೀಡಲಾಗುತ್ತದೆ.",
+  },
+  hi: {
+    general: "1. सभी प्रश्नों के उत्तर दीजिए।\n2. अपना नाम और रोल नंबर स्पष्ट रूप से लिखिए।\n3. प्रत्येक प्रश्न के सामने अंक दर्शाए गए हैं।",
+    mcq: "सही विकल्प चुनिए। जहाँ प्रश्न में उल्लेख हो, वहाँ एक से अधिक विकल्प सही हो सकते हैं।",
+    descriptive: "अपने शब्दों में उत्तर दीजिए। अंक सटीकता और पूर्णता पर निर्भर करते हैं।",
+  },
+};
+
+export type InstructionKind = keyof (typeof builtinInstructions)["en"];
+
+/**
+ * Resolves an instruction block to the target paper language when it still matches any built-in default.
+ * Blank text stays blank (so unset instructions are skipped), and custom text is printed as typed.
+ */
+export function resolveInstructionText(text: string | undefined, kind: InstructionKind, language?: string): string {
+  const trimmed = (text ?? "").trim();
+  if (!trimmed) return "";
+  const lang: LabelLanguage = isLabelLanguage(language) ? language : defaultLabelLanguage;
+  const isBuiltin = (Object.values(builtinInstructions) as Array<Record<InstructionKind, string>>)
+    .some((entry) => entry[kind].trim() === trimmed);
+  return isBuiltin ? builtinInstructions[lang][kind] : trimmed;
+}
+
+const candidateFieldAliases: Array<{ canonical: string; labels: Record<LabelLanguage, string>; matches: string[] }> = [
+  { canonical: "name", labels: { en: "Name", kn: "ಹೆಸರು", hi: "नाम" }, matches: ["name", "student name", "candidate name", "ಹೆಸರು", "नाम"] },
+  { canonical: "roll", labels: { en: "Roll No", kn: "ರೋಲ್ ಸಂಖ್ಯೆ", hi: "रोल नंबर" }, matches: ["roll no", "roll no.", "roll number", "ರೋಲ್ ಸಂಖ್ಯೆ", "रोल नंबर"] },
+  { canonical: "class", labels: { en: "Class", kn: "ತರಗತಿ", hi: "कक्षा" }, matches: ["class", "ತರಗತಿ", "कक्षा"] },
+  { canonical: "section", labels: { en: "Section", kn: "ವಿಭಾಗ", hi: "वर्ग" }, matches: ["section", "ವಿಭಾಗ", "वर्ग"] },
+  { canonical: "subject", labels: { en: "Subject", kn: "ವಿಷಯ", hi: "विषय" }, matches: ["subject", "ವಿಷಯ", "विषय"] },
+  { canonical: "date", labels: { en: "Date", kn: "ದಿನಾಂಕ", hi: "दिनांक" }, matches: ["date", "ದಿನಾಂಕ", "दिनांक"] },
+  { canonical: "signature", labels: { en: "Signature", kn: "ಸಹಿ", hi: "हस्ताक्षर" }, matches: ["signature", "sign", "ಸಹಿ", "हस्ताक्षर"] },
+  { canonical: "reg", labels: { en: "Reg No", kn: "ನೋಂದಣಿ ಸಂಖ್ಯೆ", hi: "पंजीकरण संख्या" }, matches: ["reg no", "reg no.", "reg. no", "registration no", "registration number", "ನೋಂದಣಿ ಸಂಖ್ಯೆ", "पंजीकरण संख्या"] },
+];
+
+/** Translates standard candidate fields (Name, Roll No, Class, Date, Signature...) into the paper language. */
+export function resolveCandidateField(field: string, language?: string): string {
+  const trimmed = field.trim();
+  if (!trimmed) return "";
+  const lang: LabelLanguage = isLabelLanguage(language) ? language : defaultLabelLanguage;
+  const lower = trimmed.toLowerCase();
+  const entry = candidateFieldAliases.find((item) => item.matches.includes(lower));
+  return entry ? entry.labels[lang] : trimmed;
+}
+
 /** Section letters per language: A/B in English, ಎ/ಬಿ in Kannada, क/ख in Hindi. */
 export const sectionLetters: Record<LabelLanguage, [string, string]> = { en: ["A", "B"], kn: ["ಎ", "ಬಿ"], hi: ["क", "ख"] };
 

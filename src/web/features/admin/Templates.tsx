@@ -5,7 +5,8 @@ import {
 } from "../../../shared/paper-branding";
 import { designPresets, normaliseDesign, type TemplateDesign } from "../../../shared/paper-design";
 import {
-  builtinLabels, fillLabel, labelDescriptions, labelKeys, labelLanguageFor, labelLanguageOptions, maxLabelLength, resolveLabels, sectionLetter,
+  builtinInstructions, builtinLabels, fillLabel, labelDescriptions, labelKeys, labelLanguageFor, labelLanguageOptions, maxLabelLength,
+  resolveCandidateField, resolveInstructionText, resolveLabels, sectionLetter,
   type LabelKey, type LabelLanguage,
 } from "../../../shared/paper-labels";
 import { displayEnabled, fillAnswerLines, pageSizeNames, pageSizes, paperDisplayOptions, questionBreakOptions, type QuestionBreak } from "../../../shared/paper-layout";
@@ -29,18 +30,23 @@ const presets: Array<{ name: string; settings: Partial<TemplateSettings> }> = [
 ];
 
 const sampleModel = (t: Template): RenderModel => {
-  const labels = resolveLabels(t.settings);
-  const section = (index: 0 | 1, key: "mcqSection" | "descriptiveSection") => fillLabel(labels[key], { letter: sectionLetter(index, key, t.settings) });
+  const lang = t.settings.labelLanguage;
+  const labels = resolveLabels(t.settings, lang);
+  const section = (index: 0 | 1, key: "mcqSection" | "descriptiveSection") => fillLabel(labels[key], { letter: sectionLetter(index, key, t.settings, lang) });
   return {
   kind: "question_paper", setCode: "A", publicId: "QP-PREVIEW",
-  template: { ...t.settings, ...paperBranding(t), labels },
+  template: {
+    ...t.settings, ...paperBranding(t), labels,
+    instructions: resolveInstructionText(t.settings.instructions, "general", lang),
+    candidateFields: t.settings.candidateFields.map((field) => resolveCandidateField(field, lang)),
+  },
   paper: { title: "Sample paper", exam: "Mid-term examination", class: "Class 10", subject: "History", date: "2026-12-10", durationMinutes: 60, totalMarks: 12, instructions: "" },
   sections: [
-    { key: "mcq", title: section(0, "mcqSection"), instructions: t.settings.display.mcqInstructions === false ? "" : t.settings.sectionAInstructions.trim(), totalMarks: 2, items: [
+    { key: "mcq", title: section(0, "mcqSection"), instructions: t.settings.display.mcqInstructions === false ? "" : resolveInstructionText(t.settings.sectionAInstructions, "mcq", lang), totalMarks: 2, items: [
       { number: 1, text: "Where was Shivaji Maharaj crowned Chhatrapati in 1674?", marks: 1, options: [{ label: "A", text: "Pratapgad" }, { label: "B", text: "Raigad" }, { label: "C", text: "Sinhagad" }, { label: "D", text: "Purandar" }] },
       { number: 2, text: "Which two leaders were members of the Lal-Bal-Pal trio?", marks: 1, multi: true, options: [{ label: "A", text: "Lala Lajpat Rai" }, { label: "B", text: "Gopal Krishna Gokhale" }, { label: "C", text: "Bipin Chandra Pal" }, { label: "D", text: "Dadabhai Naoroji" }] },
     ] },
-    { key: "descriptive", title: section(1, "descriptiveSection"), instructions: t.settings.display.descriptiveInstructions === false ? "" : t.settings.sectionBInstructions.trim(), totalMarks: 10, items: [
+    { key: "descriptive", title: section(1, "descriptiveSection"), instructions: t.settings.display.descriptiveInstructions === false ? "" : resolveInstructionText(t.settings.sectionBInstructions, "descriptive", lang), totalMarks: 10, items: [
       { number: 3, text: "Write a note on the Cellular Jail in Port Blair.", marks: 5, pageBreakBefore: true, answerLines: sampleLines(t) },
       { number: 4, text: "Explain two causes of the Revolt of 1857.", marks: 5, pageBreakBefore: true, answerLines: sampleLines(t) },
     ] },
@@ -327,6 +333,10 @@ export function Templates(): JSX.Element {
                 </div>
               </Group>
               <Group title="Instructions">
+              <p className="small muted">
+                Default instructions automatically switch to the paper language (English, Kannada or Hindi) when printed.
+                Leave an instruction blank to omit it and its separator line.
+              </p>
               {([["generalInstructions", "instructions", "General instructions"], ["mcqInstructions", "sectionAInstructions", "MCQ instructions"],
                 ["descriptiveInstructions", "sectionBInstructions", "Descriptive instructions"]] as const).map(([key, field, label]) => (
                 <div key={key}>
@@ -335,6 +345,13 @@ export function Templates(): JSX.Element {
                   {s.display[key] !== false ? <TextField label={label} multiline rows={2} value={s[field]} onChange={(v) => setS({ [field]: v })} /> : null}
                 </div>
               ))}
+              <div className="row end">
+                <Button size="sm" onClick={() => setS({
+                  instructions: builtinInstructions[s.labelLanguage].general,
+                  sectionAInstructions: builtinInstructions[s.labelLanguage].mcq,
+                  sectionBInstructions: builtinInstructions[s.labelLanguage].descriptive,
+                })}>Fill default {labelLanguageOptions.find((o) => o.value === s.labelLanguage)?.label ?? "language"} instructions</Button>
+              </div>
               </Group>
               <Group title="Page and layout">
               <h3>Footer</h3>

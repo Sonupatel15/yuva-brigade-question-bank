@@ -28,6 +28,8 @@ export const inclusionRank: Record<string, number> = { must_include: 0, preferre
 const detailsObject = z.object({
   title: text, examName: text, className: text, subject: text, date: text,
   durationMinutes: int, instructions: text,
+  mcqInstructions: z.string().optional(),
+  descriptiveInstructions: z.string().optional(),
   footerText: z.string().trim().max(maxPaperFooterLength).optional(),
   /** Paper-level overrides of template defaults. Missing means "use the template". */
   labelLanguage: z.string().optional().transform((v) => isLabelLanguage(v) ? v : undefined),

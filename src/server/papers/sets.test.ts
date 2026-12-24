@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { builtinLabels, fillLabel, labelKeys, normaliseLabelSettings, resolveLabels } from "../../shared/paper-labels.ts";
+import {
+  builtinInstructions, builtinLabels, fillLabel, labelKeys, normaliseLabelSettings, resolveCandidateField, resolveInstructionText, resolveLabels,
+} from "../../shared/paper-labels.ts";
 import { compareSetCodes, maxDistinctSets, maxPaperSets, nthPermutation, setCode, setCodes } from "../../shared/paper-sets.ts";
 import { setOrders } from "./index.ts";
 
@@ -56,4 +58,15 @@ test("labels resolve per language, per label and from custom text", () => {
   assert.equal(fillLabel("Page {page} of {pages}", { page: 2, pages: 5 }), "Page 2 of 5");
   assert.deepEqual(normaliseLabelSettings({ labelLanguage: "xx", labels: { class: "  " }, labelLanguages: { class: "fr" } }),
     { labelLanguage: "en", labels: {}, labelLanguages: {} });
+});
+
+test("instructions and candidate fields resolve into regional languages while preserving custom or blank text", () => {
+  assert.equal(resolveInstructionText(builtinInstructions.en.general, "general", "kn"), builtinInstructions.kn.general);
+  assert.equal(resolveInstructionText(builtinInstructions.en.mcq, "mcq", "hi"), builtinInstructions.hi.mcq);
+  assert.equal(resolveInstructionText(builtinInstructions.kn.descriptive, "descriptive", "en"), builtinInstructions.en.descriptive);
+  assert.equal(resolveInstructionText("Custom instruction only", "mcq", "kn"), "Custom instruction only");
+  assert.equal(resolveInstructionText("   ", "general", "kn"), "", "blank instruction stays blank so it is skipped");
+  assert.equal(resolveCandidateField("Name", "kn"), "ಹೆಸರು");
+  assert.equal(resolveCandidateField("Roll No", "hi"), "रोल नंबर");
+  assert.equal(resolveCandidateField("Hall Ticket", "kn"), "Hall Ticket");
 });
