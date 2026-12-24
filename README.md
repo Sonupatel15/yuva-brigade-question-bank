@@ -35,6 +35,11 @@ An MCQ-only upload needs `Question`, two to six option columns (`Option 1`, `Opt
 ### Paper sets, marking, and sharing
 
 - New papers start with zero descriptive questions. For multiple sets, choose independently whether to shuffle the question order or the answer options in sets after A. The questions stay the same, and each set has its own answer key.
+- Enter any number of sets under **Composition → Sets**. The maximum is the number of different question orders, MCQs! × descriptive! (MCQs always come first; option order is not counted), capped at 100. Sets are named A–Z, then AA, AB, and so on, and every set gets its own question order. The set number is hidden on papers and keys unless you turn on **Show the set number**.
+- **All sets (ZIP)** downloads PDF, DOCX, or both, in two folders: `Question Papers/` and `Answer Keys/`.
+- Under **Templates and branding → Headings, labels and language**, choose English, Kannada, or Hindi for printed words such as *General instructions*, *Class* and *Maximum marks*, switch single labels to another language, or type your own wording. A paper can choose its own language.
+- Choose whether a question near the end of a page is kept together with its options (moved to the next page) or may continue on the next page. For one-per-sheet descriptive layouts, **Extend answer lines to the end of the page** runs the lines over the footer logo or flag.
+- More detail: [technical documentation](architecture/technical/README.md).
 - Use the original marks or set fixed marks per MCQ and descriptive question. Negative marking is off by default. When enabled, choose a fixed deduction, a percentage of each MCQ’s marks, or the deductions from the question bank. A fixed deduction cannot exceed the marks for any selected question. Unanswered questions lose no marks; online sessions use the paper’s deductions unless you override them.
 - Generating a paper or creating an online session opens **Share access** by default. Nothing is shared until you choose teachers or groups and save their permissions.
 
@@ -44,7 +49,7 @@ Guests receive a private resume key when they join. Save it with the session cod
 
 ### Starting with a fresh database
 
-This release requires a fresh database (schema 9). Back up existing data and start in a clean checkout or point `DATABASE_URL` and `FILES_DIR` at new locations before running setup. Do not reuse a database created by an earlier release. Passwords are stored as plaintext; database files and backups must be kept private.
+This release requires a fresh database (schema 9). Migration `0003_paper_sets_unlimited_codes.sql` then lifts the old A–E limit on set codes; `pnpm db:migrate` (local) and the deploy script (D1) apply it. Back up existing data and start in a clean checkout or point `DATABASE_URL` and `FILES_DIR` at new locations before running setup. Do not reuse a database created by an earlier release. Passwords are stored as plaintext; database files and backups must be kept private.
 
 ## Package and deploy to Cloudflare
 

@@ -5,7 +5,7 @@ import { createRuntime } from "../app.ts";
 import { generateKey, issueToken, unixSeconds } from "../identity/crypto.ts";
 import type { QuestionView } from "../question-bank/index.ts";
 import { openSQLite } from "../sqlite.ts";
-import { answerLayoutFrom, fillAnswerLines, pageSizeNames } from "../../shared/paper-layout.ts";
+import { answerFooterReserve, answerLayoutFrom, fillAnswerLines, pageSizeNames } from "../../shared/paper-layout.ts";
 import { formatNumber, formatOptionLabel, normaliseDesign } from "../../shared/paper-design.ts";
 import { borrowOrder, distribute, PaperRandom, select, selectWithInclusion } from "./generator.ts";
 import type { PaperItem, PaperView } from "./index.ts";
@@ -14,9 +14,12 @@ import type { templateFromRow } from "./templates.ts";
 type Template = ReturnType<typeof templateFromRow>;
 type Paper = PaperView & { items: PaperItem[] };
 type Render = {
-  template: { logos: { url: string; position: string }[]; footerArtwork?: string; footer: string; watermarks?: unknown[]; pageSize: string };
+  template: {
+    logos: { url: string; position: string }[]; footerArtwork?: string; footer: string; watermarks?: unknown[]; pageSize: string;
+    labels: Record<string, string>; display: Record<string, boolean>; questionBreak: string;
+  };
   paper: { title: string };
-  sections: { items: {
+  sections: { title: string; items: {
     number: number; text: string; negativeMark?: number; answerLines?: number; answerSpace?: number; pageBreakBefore?: boolean;
     options?: { label: string; text: string; correct?: boolean }[];
     answer?: { labels?: string[]; notes?: string };
@@ -51,9 +54,13 @@ test("answer space fills the sheet and scales with page size and questions per s
   assert.ok(lines("A4", 1) >= 25 && lines("A4", 1) <= 40, `A4 gives ${lines("A4", 1)} lines`);
   assert.ok(lines("A4", 1, 2000) < lines("A4", 1, 50), "long questions leave fewer lines");
   assert.equal(lines("A5", 4, 5000), 1, "never below one line");
-  assert.deepEqual(answerLayoutFrom(undefined), { lines: true, perPage: 0, linesPerQuestion: 4 });
-  assert.deepEqual(answerLayoutFrom({ answerLines: 0 }), { lines: false, perPage: 0, linesPerQuestion: 4 });
-  assert.deepEqual(answerLayoutFrom({ answerLayout: { perPage: 9, lines: false } }), { lines: false, perPage: 1, linesPerQuestion: 4 });
+  assert.deepEqual(answerLayoutFrom(undefined), { lines: true, perPage: 0, linesPerQuestion: 4, fillPage: false });
+  assert.deepEqual(answerLayoutFrom({ answerLines: 0 }), { lines: false, perPage: 0, linesPerQuestion: 4, fillPage: false });
+  assert.deepEqual(answerLayoutFrom({ answerLayout: { perPage: 9, lines: false } }), { lines: false, perPage: 1, linesPerQuestion: 4, fillPage: false });
+  assert.equal(answerLayoutFrom({ answerLayout: { perPage: 1, lines: true, fillPage: true } }).fillPage, true);
+  const filled = fillAnswerLines({ pageSize: "A4", fontSize: 11, margin: 50, perPage: 1, stemChars: 80, footerReserve: answerFooterReserve(true, true), fill: 0.95 });
+  const aboveArtwork = fillAnswerLines({ pageSize: "A4", fontSize: 11, margin: 50, perPage: 1, stemChars: 80, footerReserve: answerFooterReserve(true, false) });
+  assert.ok(filled > aboveArtwork, "filling to the page end over the footer artwork gives more lines");
 });
 
 test("design options normalise unknown values and format labels", () => {
@@ -334,6 +341,27 @@ test("papers, templates and blueprints round-trip on the HTTP API and migrated S
       assert.deepEqual(item.answer?.labels, item.options?.filter(({ text }) => text === "Yes").map(({ label }) => label));
     }
   }
+
+  // More than five sets: codes continue past E, and every set gets its own question order up to 3! = 6.
+  const many = (await send<Paper>("POST", "/papers", { ...manual, sets: 6, shuffleQuestions: true })).value;
+  assert.deepEqual(many.sets, ["A", "B", "C", "D", "E", "F"]);
+  const manyOrders = await Promise.all(many.sets.map(async (set) =>
+    stems((await send<Render>("GET", `/papers/${many.id}/render-model?set=${set}&kind=question_paper`)).value.sections[0].items).join("|")));
+  assert.equal(new Set(manyOrders).size, 6, "every set has a different question order");
+  const tooMany = (await send<{ error: { details: { field: string; message: string }[] } }>("POST", "/papers", { ...manual, sets: 7 }, "alice", 422)).value;
+  assert.equal(tooMany.error.details[0].field, "sets");
+  assert.match(tooMany.error.details[0].message, /3 MCQs \(3! = 6 orders\)/);
+
+  // Labels in Kannada, set number on, and the default page-break rule.
+  const kannada = (await send<Paper>("POST", "/papers", { ...manual, details: { title: "Kannada labels", labelLanguage: "kn", showSetNumber: true } })).value;
+  const kn = (await send<Render>("GET", `/papers/${kannada.id}/render-model?set=A&kind=question_paper`)).value;
+  assert.equal(kn.sections[0].title, "ವಿಭಾಗ ಎ - ಬಹು ಆಯ್ಕೆಯ ಪ್ರಶ್ನೆಗಳು");
+  assert.equal(kn.template.labels.class, "ತರಗತಿ");
+  assert.equal(kn.template.display.set, true);
+  assert.equal(kn.template.questionBreak, "keep");
+  const english = (await send<Render>("GET", `/papers/${many.id}/render-model?set=A&kind=question_paper`)).value;
+  assert.equal(english.sections[0].title, "Section A - Multiple Choice");
+  assert.equal(english.template.display.set, false, "the set number is hidden unless switched on");
 
   const fixed = { ...manual, marksOverride: { mcq: 2, descriptive: 0 }, shuffleQuestions: false, shuffleOptions: false };
   const excessive = (await send<{ error: { details: { field: string; message: string }[] } }>("POST", "/papers",

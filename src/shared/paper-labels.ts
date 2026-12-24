@@ -1,0 +1,187 @@
+// Printed words on question papers and answer keys ("General instructions", "Class", "Maximum marks" ...).
+// A template chooses a paper language, can switch individual labels to another language, and can replace
+// any label with its own text. Papers can override the language. Shared by server and browser renderers.
+
+export const labelKeys = [
+  "generalInstructions", "class", "subject", "date", "time", "minutes", "maximumMarks", "marks", "set",
+  "mcqSection", "descriptiveSection", "answerKey", "answer", "explanation", "note", "multipleCorrect", "ifWrong",
+  "negativeMarking", "page", "examinerUse", "question", "maximum", "awarded", "total",
+] as const;
+export type LabelKey = typeof labelKeys[number];
+export type PaperLabels = Record<LabelKey, string>;
+
+/** What each label is, for the template editor. Placeholders in braces are filled in when printing. */
+export const labelDescriptions: Record<LabelKey, string> = {
+  generalInstructions: "General instructions heading",
+  class: "Class",
+  subject: "Subject",
+  date: "Date",
+  time: "Time limit",
+  minutes: "Minutes (after the time limit)",
+  maximumMarks: "Maximum marks",
+  marks: "Marks (after section totals)",
+  set: "Set (before the set code)",
+  mcqSection: "MCQ section heading ({letter} = section letter)",
+  descriptiveSection: "Descriptive section heading ({letter} = section letter)",
+  answerKey: "Answer key heading",
+  answer: "Answer",
+  explanation: "Explanation",
+  note: "Note",
+  multipleCorrect: "Multiple-answer hint on MCQs",
+  ifWrong: "Negative marking hint (after the deduction)",
+  negativeMarking: "Negative marking instruction",
+  page: "Page numbers ({page} and {pages})",
+  examinerUse: "Examiner box heading",
+  question: "Examiner box: Question",
+  maximum: "Examiner box: Maximum",
+  awarded: "Examiner box: Awarded",
+  total: "Examiner box: Total",
+};
+
+export const labelLanguageOptions = [
+  { value: "en", label: "English" },
+  { value: "kn", label: "ಕನ್ನಡ (Kannada)" },
+  { value: "hi", label: "हिन्दी (Hindi)" },
+] as const;
+export type LabelLanguage = typeof labelLanguageOptions[number]["value"];
+export const defaultLabelLanguage: LabelLanguage = "en";
+export const isLabelLanguage = (value: unknown): value is LabelLanguage =>
+  typeof value === "string" && labelLanguageOptions.some((option) => option.value === value);
+
+const english: PaperLabels = {
+  generalInstructions: "General instructions",
+  class: "Class",
+  subject: "Subject",
+  date: "Date",
+  time: "Time",
+  minutes: "minutes",
+  maximumMarks: "Maximum marks",
+  marks: "marks",
+  set: "Set",
+  mcqSection: "Section {letter} - Multiple Choice",
+  descriptiveSection: "Section {letter} - Descriptive Questions",
+  answerKey: "Answer Key - For Evaluator Use Only",
+  answer: "Answer",
+  explanation: "Explanation",
+  note: "Note",
+  multipleCorrect: "more than one option may be correct",
+  ifWrong: "if wrong",
+  negativeMarking: "Wrong answers lose the amount shown. Unanswered questions lose no marks.",
+  page: "Page {page} of {pages}",
+  examinerUse: "For examiner use only",
+  question: "Question",
+  maximum: "Maximum",
+  awarded: "Awarded",
+  total: "Total",
+};
+
+const kannada: PaperLabels = {
+  generalInstructions: "ಸಾಮಾನ್ಯ ಸೂಚನೆಗಳು",
+  class: "ತರಗತಿ",
+  subject: "ವಿಷಯ",
+  date: "ದಿನಾಂಕ",
+  time: "ಸಮಯ",
+  minutes: "ನಿಮಿಷಗಳು",
+  maximumMarks: "ಗರಿಷ್ಠ ಅಂಕಗಳು",
+  marks: "ಅಂಕಗಳು",
+  set: "ಸೆಟ್",
+  mcqSection: "ವಿಭಾಗ {letter} - ಬಹು ಆಯ್ಕೆಯ ಪ್ರಶ್ನೆಗಳು",
+  descriptiveSection: "ವಿಭಾಗ {letter} - ವಿವರಣಾತ್ಮಕ ಪ್ರಶ್ನೆಗಳು",
+  answerKey: "ಉತ್ತರ ಸೂಚಿ - ಮೌಲ್ಯಮಾಪಕರ ಬಳಕೆಗೆ ಮಾತ್ರ",
+  answer: "ಉತ್ತರ",
+  explanation: "ವಿವರಣೆ",
+  note: "ಟಿಪ್ಪಣಿ",
+  multipleCorrect: "ಒಂದಕ್ಕಿಂತ ಹೆಚ್ಚು ಆಯ್ಕೆಗಳು ಸರಿಯಾಗಿರಬಹುದು",
+  ifWrong: "ತಪ್ಪಾದರೆ",
+  negativeMarking: "ತಪ್ಪು ಉತ್ತರಗಳಿಗೆ ತೋರಿಸಿದಷ್ಟು ಅಂಕಗಳನ್ನು ಕಳೆಯಲಾಗುತ್ತದೆ. ಉತ್ತರಿಸದ ಪ್ರಶ್ನೆಗಳಿಗೆ ಅಂಕ ಕಳೆಯುವುದಿಲ್ಲ.",
+  page: "ಪುಟ {page} / {pages}",
+  examinerUse: "ಪರೀಕ್ಷಕರ ಬಳಕೆಗೆ ಮಾತ್ರ",
+  question: "ಪ್ರಶ್ನೆ",
+  maximum: "ಗರಿಷ್ಠ",
+  awarded: "ನೀಡಿದ ಅಂಕ",
+  total: "ಒಟ್ಟು",
+};
+
+const hindi: PaperLabels = {
+  generalInstructions: "सामान्य निर्देश",
+  class: "कक्षा",
+  subject: "विषय",
+  date: "दिनांक",
+  time: "समय",
+  minutes: "मिनट",
+  maximumMarks: "अधिकतम अंक",
+  marks: "अंक",
+  set: "सेट",
+  mcqSection: "खंड {letter} - बहुविकल्पीय प्रश्न",
+  descriptiveSection: "खंड {letter} - वर्णनात्मक प्रश्न",
+  answerKey: "उत्तर कुंजी - केवल मूल्यांकनकर्ता के उपयोग हेतु",
+  answer: "उत्तर",
+  explanation: "व्याख्या",
+  note: "टिप्पणी",
+  multipleCorrect: "एक से अधिक विकल्प सही हो सकते हैं",
+  ifWrong: "गलत होने पर",
+  negativeMarking: "गलत उत्तर पर दर्शाए गए अंक काटे जाएँगे। अनुत्तरित प्रश्नों पर अंक नहीं काटे जाएँगे।",
+  page: "पृष्ठ {page} / {pages}",
+  examinerUse: "केवल परीक्षक के उपयोग हेतु",
+  question: "प्रश्न",
+  maximum: "अधिकतम",
+  awarded: "प्राप्त अंक",
+  total: "कुल",
+};
+
+export const builtinLabels: Record<LabelLanguage, PaperLabels> = { en: english, kn: kannada, hi: hindi };
+
+/** Section letters per language: A/B in English, ಎ/ಬಿ in Kannada, क/ख in Hindi. */
+export const sectionLetters: Record<LabelLanguage, [string, string]> = { en: ["A", "B"], kn: ["ಎ", "ಬಿ"], hi: ["क", "ख"] };
+
+export const maxLabelLength = 200;
+
+export interface LabelSettings {
+  labelLanguage?: string;
+  /** Custom text per label. Empty or missing means the built-in text. */
+  labels?: Partial<Record<LabelKey, string>>;
+  /** Language per label, overriding the paper language for that label only. */
+  labelLanguages?: Partial<Record<LabelKey, string>>;
+}
+
+/** Language used for one label: its own override, else the paper language, else English. */
+export function labelLanguageFor(key: LabelKey, settings: LabelSettings, paperLanguage?: string): LabelLanguage {
+  const own = settings.labelLanguages?.[key];
+  if (isLabelLanguage(own)) return own;
+  if (isLabelLanguage(paperLanguage)) return paperLanguage;
+  return isLabelLanguage(settings.labelLanguage) ? settings.labelLanguage : defaultLabelLanguage;
+}
+
+/** Every label resolved to the text that will be printed. */
+export function resolveLabels(settings: LabelSettings, paperLanguage?: string): PaperLabels {
+  return Object.fromEntries(labelKeys.map((key) => {
+    const custom = settings.labels?.[key]?.trim();
+    return [key, custom || builtinLabels[labelLanguageFor(key, settings, paperLanguage)][key]];
+  })) as PaperLabels;
+}
+
+/** Section letter in the language of that section heading. */
+export function sectionLetter(index: 0 | 1, key: "mcqSection" | "descriptiveSection", settings: LabelSettings, paperLanguage?: string): string {
+  return sectionLetters[labelLanguageFor(key, settings, paperLanguage)][index];
+}
+
+/** Replaces {name} placeholders. Unknown placeholders are left as they are. */
+export function fillLabel(label: string, values: Record<string, string | number>): string {
+  return label.replace(/\{(\w+)\}/g, (match, name: string) => Object.hasOwn(values, name) ? String(values[name]) : match);
+}
+
+/** Cleans stored label settings: drops unknown keys, unknown languages and blank text. */
+export function normaliseLabelSettings(input: LabelSettings): Required<LabelSettings> {
+  const labels: Partial<Record<LabelKey, string>> = {};
+  const languages: Partial<Record<LabelKey, string>> = {};
+  for (const key of labelKeys) {
+    const text = input.labels?.[key];
+    if (typeof text === "string" && text.trim()) labels[key] = text.trim().slice(0, maxLabelLength);
+    const language = input.labelLanguages?.[key];
+    if (isLabelLanguage(language)) languages[key] = language;
+  }
+  return {
+    labelLanguage: isLabelLanguage(input.labelLanguage) ? input.labelLanguage : defaultLabelLanguage,
+    labels, labelLanguages: languages,
+  };
+}

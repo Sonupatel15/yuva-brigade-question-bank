@@ -1,5 +1,7 @@
 import { z } from "zod";
-import { maxAnswerLines, maxPaperFooterLength, pageSizeNames } from "../../shared/paper-layout.ts";
+import { isLabelLanguage } from "../../shared/paper-labels.ts";
+import { isQuestionBreak, maxAnswerLines, maxPaperFooterLength, pageSizeNames } from "../../shared/paper-layout.ts";
+import { maxPaperSets } from "../../shared/paper-sets.ts";
 import { ApiError, num, str, type Context, type SqlValue } from "../core.ts";
 
 export const text = z.string().nullish().transform((v) => v ?? "");
@@ -13,6 +15,7 @@ export const answerLayoutSchema = z.object({
   lines: z.boolean().default(true),
   perPage: z.number().int().min(0).max(4).default(1),
   linesPerQuestion: z.number().int().min(1).max(maxAnswerLines).default(4),
+  fillPage: z.boolean().default(false),
 });
 export const pageSizeSchema = z.enum(pageSizeNames as [string, ...string[]]);
 export const inclusionSchema = z.object({
@@ -22,12 +25,18 @@ export const inclusionSchema = z.object({
 export type InclusionConfig = z.output<typeof inclusionSchema>;
 export const inclusionRank: Record<string, number> = { must_include: 0, preferred: 1, optional: 2 };
 
-export const detailsSchema = z.object({
+const detailsObject = z.object({
   title: text, examName: text, className: text, subject: text, date: text,
   durationMinutes: int, instructions: text,
   footerText: z.string().trim().max(maxPaperFooterLength).optional(),
-}).nullish().transform((v) => v ?? ({
+  /** Paper-level overrides of template defaults. Missing means "use the template". */
+  labelLanguage: z.string().optional().transform((v) => isLabelLanguage(v) ? v : undefined),
+  questionBreak: z.string().optional().transform((v) => isQuestionBreak(v) ? v : undefined),
+  showSetNumber: z.boolean().optional(),
+});
+export const detailsSchema = detailsObject.nullish().transform((v): z.output<typeof detailsObject> => v ?? ({
   title: "", examName: "", className: "", subject: "", date: "", durationMinutes: 0, instructions: "",
+  labelLanguage: undefined, questionBreak: undefined,
 }));
 export type PaperDetails = z.output<typeof detailsSchema>;
 
@@ -90,7 +99,7 @@ export function normaliseGenerate(input: GenerateInput): GenerateInput {
   input.details.title = input.details.title.trim();
   input.details.examName = input.details.examName.trim();
   input.sets ||= 1;
-  if (input.sets < 1 || input.sets > 5) add("sets", "1 to 5 sets");
+  if (input.sets < 1 || input.sets > maxPaperSets) add("sets", `1 to ${maxPaperSets} sets`);
   if (input.mcqCount < 0 || input.mcqCount > 500 || input.descriptiveCount < 0 || input.descriptiveCount > 200) {
     add("mcqCount", "Counts must be between 0 and 500");
   }

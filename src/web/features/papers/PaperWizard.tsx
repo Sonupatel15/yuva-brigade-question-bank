@@ -1,5 +1,10 @@
 import { useEffect, useState } from "react";
-import { defaultAnswerLayout, maxPaperFooterLength, pageSizeNames, pageSizes, startingAnswerLines, type PageSize } from "../../../shared/paper-layout";
+import { paperBranding } from "../../../shared/paper-branding";
+import { labelLanguageOptions, type LabelLanguage } from "../../../shared/paper-labels";
+import {
+  defaultAnswerLayout, maxPaperFooterLength, pageSizeNames, pageSizes, questionBreakOptions, startingAnswerLines, type PageSize, type QuestionBreak,
+} from "../../../shared/paper-layout";
+import { maxDistinctSets, maxPaperSets, setCode, setLimitExplanation } from "../../../shared/paper-sets";
 import { Badge, Button, Check, Difficulty, Field, FormError, HelpTip, PageHead, Pagination, Segmented, SelectField, TextField, useUi } from "../../components/ui";
 import { ApiError, errorMessage, get, post } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
@@ -85,7 +90,7 @@ const initial: Config = {
   useNegativeMarking: false,
   negativeMarkMode: "absolute",
   negativeMarkOverride: "0",
-  answerSpace: { lines: defaultAnswerLayout.lines, perPage: defaultAnswerLayout.perPage, linesPerQuestion: String(startingAnswerLines) },
+  answerSpace: { lines: defaultAnswerLayout.lines, perPage: defaultAnswerLayout.perPage, linesPerQuestion: String(startingAnswerLines), fillPage: false },
   pageSize: "",
   useInclusion: false,
   inclusionPercent: "30",
@@ -98,6 +103,7 @@ const initial: Config = {
 };
 
 const STEPS = ["Details", "Composition", "Scope", "Selection", "Review"] as const;
+const setRange = (count: number): string => count <= 1 ? "Set A" : `Sets A to ${setCode(count - 1)}`;
 const validAmount = (value: number, max: number): boolean =>
   Number.isFinite(value) && value >= 0 && value <= max && Math.abs(value * 100 - Math.round(value * 100)) < 1e-8;
 
@@ -181,6 +187,17 @@ export function PaperWizard(): JSX.Element {
     ? "Enter a whole percentage from 1 to 100." : undefined;
   const selectedTemplate = templates.find((t) => t.id === c.templateId);
   const effectivePageSize: PageSize = c.pageSize || selectedTemplate?.settings.pageSize || "A4";
+  const templateLanguage = labelLanguageOptions.find((o) => o.value === (selectedTemplate?.settings.labelLanguage ?? "en"))?.label ?? "English";
+  const templateBreak: QuestionBreak = selectedTemplate?.settings.questionBreak ?? "keep";
+  const showSetNumber = c.details.showSetNumber ?? selectedTemplate?.settings.display.set === true;
+  const hasFooterArtwork = !!selectedTemplate && !!paperBranding(selectedTemplate).footerArtwork;
+  // The set limit counts question orders only: MCQs! x descriptive! (option order is not counted).
+  const plannedMCQ = c.selectionMode === "manual" ? pinnedMCQ.length : c.mcqCount;
+  const plannedDesc = c.selectionMode === "manual" ? pinnedDesc.length : c.descriptiveCount;
+  const countsKnown = c.selectionMode !== "manual" || pinned.size > 0;
+  const setLimit = countsKnown ? maxDistinctSets(plannedMCQ, plannedDesc) : maxPaperSets;
+  const setsError = !Number.isInteger(c.sets) || c.sets < 1 ? `Enter a whole number from 1 to ${setLimit}.`
+    : c.sets > setLimit ? `At most ${setLimit} set${setLimit === 1 ? "" : "s"}. ${setLimitExplanation(plannedMCQ, plannedDesc)}` : undefined;
   const mustAvailable = avail?.inclusion ? { mcq: avail.inclusion.mcq.must_include, descriptive: avail.inclusion.descriptive.must_include,
     preferredMcq: avail.inclusion.mcq.preferred, preferredDescriptive: avail.inclusion.descriptive.preferred } : undefined;
   const deductionSummary = !c.useNegativeMarking ? "Off (0 marks)"
@@ -232,7 +249,7 @@ export function PaperWizard(): JSX.Element {
     shuffleOptions: c.sets > 1 && c.shuffleOptions,
     order: c.selectionMode === "manual" ? "as_picked" : c.order,
     templateId: c.templateId,
-    details: { ...c.details, title: c.details.title.trim() },
+    details: { ...c.details, title: c.details.title.trim(), showSetNumber },
   });
   const generate = async (): Promise<void> => {
     setBusy(true);
@@ -251,6 +268,7 @@ export function PaperWizard(): JSX.Element {
     if ((step === 1 || step >= 3) && markingError) return markingError;
     if ((step === 1 || step >= 3) && lineError) return lineError;
     if ((step === 1 || step >= 3) && inclusionError) return inclusionError;
+    if ((step === 1 || step >= 3) && setsError) return setsError;
     if (step === 1 && c.selectionMode !== "manual" && c.mcqCount + c.descriptiveCount === 0) return "At least one count must be above 0";
     if (step === 1 && c.selectionMode !== "manual" && c.difficultyMode === "custom") {
       const sm = Object.values(c.custom.mcq).reduce((a, b) => a + b, 0);
@@ -294,7 +312,7 @@ export function PaperWizard(): JSX.Element {
             if (where === "bottom") window.scrollTo(0, 0);
           }}>Next</Button>
         ) : (
-          <Button variant="primary" busy={busy} disabled={!!markingError || !!lineError || !!inclusionError} onClick={() => void generate()}>Generate paper</Button>
+          <Button variant="primary" busy={busy} disabled={!!markingError || !!lineError || !!inclusionError || !!setsError} onClick={() => void generate()}>Generate paper</Button>
         )}
       </div>
     </div>
@@ -329,27 +347,27 @@ export function PaperWizard(): JSX.Element {
             <TextField label="Duration (minutes)" type="number" min={0} value={String(c.details.durationMinutes)} onChange={(v) => setD({ durationMinutes: Number(v) || 0 })} />
           </div>
           <TextField label="Additional instructions (optional)" multiline rows={3} value={c.details.instructions} onChange={(v) => setD({ instructions: v })} hint="Printed after the template's general instructions." />
-          <div className="grid cols-4 align-end">
+          <h3 className="form-section">Layout and printing</h3>
+          <div className="grid cols-3 align-start">
             <SelectField label="Template" value={c.templateId} onChange={(v) => set({ templateId: v })} options={templates.map((t) => ({ value: t.id, label: t.name + (t.isPersonalDefault ? " (my default)" : t.isDefault ? " (platform default)" : "") }))} />
-            <SelectField label="Number of sets" value={String(c.sets)} onChange={(v) => set({ sets: Number(v) })}
-              options={[1, 2, 3, 4, 5].map((n) => ({ value: String(n), label: n === 1 ? "1 (Set A)" : `${n} (Sets A-${"ABCDE"[n - 1]})` }))} hint="All sets contain the same questions and have their own answer key." />
-            <SelectField label={c.sets > 1 ? "Set A question order" : "Question order"} value={c.selectionMode === "manual" ? "as_picked" : c.order}
-              disabled={c.selectionMode === "manual"} onChange={(v) => set({ order: v })}
-              options={[{ value: "difficulty", label: "Easy first, then by topic" }, { value: "random", label: "Random order" }, { value: "as_picked", label: "As picked (manual)" }]} />
             <SelectField label="Page size" value={c.pageSize} onChange={(v) => set({ pageSize: v })}
               options={[{ value: "", label: `Template default (${selectedTemplate?.settings.pageSize ?? "A4"})` },
                 ...pageSizeNames.map((name) => ({ value: name, label: pageSizes[name].label }))]} />
+            <SelectField label={c.sets > 1 ? "Set A question order" : "Question order"} value={c.selectionMode === "manual" ? "as_picked" : c.order}
+              disabled={c.selectionMode === "manual"} onChange={(v) => set({ order: v })}
+              options={[{ value: "difficulty", label: "Easy first, then by topic" }, { value: "random", label: "Random order" }, { value: "as_picked", label: "As picked (manual)" }]} />
+            <SelectField label="Paper language (headings and labels)" value={c.details.labelLanguage ?? ""}
+              onChange={(v) => setD({ labelLanguage: (v || undefined) as LabelLanguage | undefined })}
+              options={[{ value: "", label: `Template default (${templateLanguage})` }, ...labelLanguageOptions.map((o) => ({ value: o.value, label: o.label }))]}
+              hint="Words such as General instructions, Class and Maximum marks. Change single labels or their wording in the template." />
+            <SelectField label="Questions near the end of a page" value={c.details.questionBreak ?? ""}
+              onChange={(v) => setD({ questionBreak: (v || undefined) as QuestionBreak | undefined })}
+              options={[{ value: "", label: `Template default (${templateBreak === "keep" ? "keep together" : "allow split"})` },
+                ...(Object.keys(questionBreakOptions) as QuestionBreak[]).map((key) => ({ value: key, label: questionBreakOptions[key] }))]}
+              hint="Keeping a question together moves it, with all its options, to the next page when it does not fit." />
           </div>
           <TextField label="Footer text (optional)" maxLength={maxPaperFooterLength} value={c.details.footerText ?? ""}
             onChange={(v) => setD({ footerText: v })} hint="Leave blank to use the template’s footer text. Text appears over the footer image when one is present." />
-          {c.sets > 1 ? <>
-            <div className="row help-row">
-              <h3>Order across sets</h3>
-              <HelpTip topic="Order across sets">Set A keeps the order above. Shuffling changes the order in other sets without changing which questions or answers they contain.</HelpTip>
-            </div>
-            <Check label="Shuffle question order across sets" checked={c.shuffleQuestions} onChange={(v) => set({ shuffleQuestions: v })} />
-            <Check label="Shuffle answer options across sets" checked={c.shuffleOptions} onChange={(v) => set({ shuffleOptions: v })} />
-          </> : null}
         </section>
       ) : null}
 
@@ -393,7 +411,7 @@ export function PaperWizard(): JSX.Element {
           ) : null}
           {c.selectionMode !== "manual" ? (
             <>
-              <div className="grid cols-2">
+              <div className="grid cols-2 align-start">
                 <TextField label="Number of MCQs" type="number" min={0} value={String(c.mcqCount)} onChange={(v) => set({ mcqCount: Math.max(0, Number(v) || 0) })} />
                 <TextField label="Number of descriptive questions" type="number" min={0} value={String(c.descriptiveCount)} onChange={(v) => set({ descriptiveCount: Math.max(0, Number(v) || 0) })} />
               </div>
@@ -426,9 +444,29 @@ export function PaperWizard(): JSX.Element {
               )}
             </>
           ) : null}
+          <div className="row help-row">
+            <h3>Sets</h3>
+            <HelpTip topic="Sets">Every set has the same questions and its own answer key. MCQs always come before descriptive questions; each set gets a different question order within those sections. The maximum is the number of different question orders (MCQs! x descriptive!), capped at {maxPaperSets}. Shuffled options do not count towards the maximum.</HelpTip>
+          </div>
+          <div className="grid cols-2 align-start">
+            <TextField label="Number of sets" type="number" min={1} max={setLimit} value={c.sets ? String(c.sets) : ""}
+              onChange={(v) => set({ sets: v === "" ? 0 : Math.floor(Number(v)) })} error={setsError}
+              hint={setsError ? undefined : countsKnown
+                ? `${setRange(c.sets)}. Up to ${setLimit} for ${plannedMCQ} MCQ and ${plannedDesc} descriptive questions.`
+                : "Pick your questions first; the maximum depends on how many you pick."} />
+            <div className="check-group">
+              <Check label="Show the set number on question papers and answer keys" checked={showSetNumber}
+                onChange={(v) => setD({ showSetNumber: v })} />
+              {c.sets > 1 ? <>
+                <Check label="Shuffle question order across sets" checked={c.shuffleQuestions} onChange={(v) => set({ shuffleQuestions: v })} />
+                <Check label="Shuffle answer options across sets" checked={c.shuffleOptions} onChange={(v) => set({ shuffleOptions: v })} />
+                {!c.shuffleQuestions ? <p className="small muted check-hint">Without shuffled questions, every set has the same question order.</p> : null}
+              </> : null}
+            </div>
+          </div>
           <h3>Descriptive answer space</h3>
           <AnswerSpaceFields value={c.answerSpace} onChange={(answerSpace) => set({ answerSpace })} pageSize={effectivePageSize}
-            fontSize={selectedTemplate?.settings.fontSize} design={selectedTemplate?.settings.design} />
+            fontSize={selectedTemplate?.settings.fontSize} design={selectedTemplate?.settings.design} hasFooterArtwork={hasFooterArtwork} />
           {c.selectionMode !== "manual" ? <>
             <div className="row help-row">
               <h3>Must-include questions</h3>
@@ -567,7 +605,7 @@ export function PaperWizard(): JSX.Element {
             <dd>{c.selectionMode === "manual" ? `${pinnedMCQ.length} MCQ, ${pinnedDesc.length} descriptive` : `${c.mcqCount} MCQ, ${c.descriptiveCount} descriptive`}</dd>
             {c.selectionMode !== "manual" ? (<><dt>Difficulty</dt><dd>{c.difficultyMode === "level" ? `Level ${c.level} - ${difficultyLabel[c.level]}` : "Exact counts"}</dd></>) : null}
             {c.selectionMode === "mixed" ? (<><dt>Pinned</dt><dd>{pinned.size} question(s)</dd></>) : null}
-            <dt>Sets</dt><dd>{c.sets}</dd>
+            <dt>Sets</dt><dd>{c.sets} ({setRange(c.sets)}){showSetNumber ? ", set number printed" : ", set number hidden"}</dd>
             {c.sets > 1 ? <><dt>Shuffle in later sets</dt><dd>{[c.shuffleQuestions && "Question order", c.shuffleOptions && "Answer options"].filter(Boolean).join(" and ") || "None"}</dd></> : null}
             <dt>Marks per question</dt><dd>{c.useMarksOverride ? `MCQ: ${mcqMarks || "original"}; descriptive: ${descMarks || "original"}` : "Use original marks"}</dd>
             <dt>Negative marking</dt><dd>{deductionSummary}</dd>
@@ -575,6 +613,8 @@ export function PaperWizard(): JSX.Element {
             <dt>Page size</dt><dd>{pageSizes[effectivePageSize].label}</dd>
             {c.selectionMode !== "manual" ? <><dt>Must-include questions</dt><dd>{c.useInclusion ? `Up to ${c.inclusionPercent}% of each section` : "Not prioritised"}</dd></> : null}
             <dt>Template</dt><dd>{templates.find((t) => t.id === c.templateId)?.name ?? "Default"}</dd>
+            <dt>Paper language</dt><dd>{labelLanguageOptions.find((o) => o.value === c.details.labelLanguage)?.label ?? `Template default (${templateLanguage})`}</dd>
+            <dt>Page breaks</dt><dd>{questionBreakOptions[c.details.questionBreak ?? templateBreak]}</dd>
             {c.details.footerText?.trim() ? <><dt>Footer text</dt><dd>{c.details.footerText.trim()}</dd></> : null}
             {totalMarksEstimate !== undefined ? (<><dt>Total marks</dt><dd>{fmtMarks(totalMarksEstimate)}</dd></>) : null}
           </dl>

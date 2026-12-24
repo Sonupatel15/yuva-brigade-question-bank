@@ -74,7 +74,7 @@ async function makeLayout(c: Context, room: Row) {
   const paperId = str(room, "paper_id");
   let setCode = str(room, "set_code");
   if (str(room, "set_mode") === "random") {
-    const sets = await c.db.query("SELECT set_code FROM paper_sets WHERE paper_id = ? ORDER BY set_code", paperId);
+    const sets = await c.db.query("SELECT set_code FROM paper_sets WHERE paper_id = ? ORDER BY length(set_code), set_code", paperId);
     if (sets.length) setCode = str(sets[Math.floor(Math.random() * sets.length)]!, "set_code");
   }
   setCode ||= "A";
