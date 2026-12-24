@@ -91,3 +91,4 @@ The optional browser walkthrough uses Python Playwright, not a runtime dependenc
 | `architecture` | [Architecture](architecture/README.md), deployment steps, decisions, and UI/UX docs |
 
 Keep database files, local credentials, dependencies, and build outputs out of version control and release archives. Install from the included pnpm lockfile; there is no second package manager to configure.
+thank you
