@@ -4,6 +4,7 @@ import { labelLanguageOptions, type LabelLanguage } from "../../../shared/paper-
 import {
   maxAnswerLines, maxPaperFooterLength, pageSizeNames, pageSizes, questionBreakOptions, startingAnswerLines, type PageSize, type QuestionBreak,
 } from "../../../shared/paper-layout";
+import { maxDistinctSets, setCode, setLimitExplanation } from "../../../shared/paper-sets";
 import { Icon } from "../../components/icons";
 import { Badge, Button, Check, Dialog, Difficulty, ErrorState, FormError, Loading, PageHead, Pagination, Segmented, SelectField, StatusBadge, Tabs, TextField, useUi } from "../../components/ui";
 import { ApiError, del, errorMessage, get, patch, post, put } from "../../lib/api";
@@ -11,8 +12,8 @@ import { downloadBlob, fmtDateTime, fmtMarks } from "../../lib/format";
 import { useApi, useListPage, useMediaQuery } from "../../lib/hooks";
 import { Link, navigate } from "../../lib/router";
 import { useResourceActions } from "../../lib/staffAccess";
-import type { Paper, PaperDetails, PaperItem, Question, RenderModel, Template } from "../../lib/types";
-import { buildDocx, buildZip, bundleFolders, exportFileName, loadModel, type BundleFormat } from "../exports/docx";
+import type { Paper, PaperDetails, PaperItem, PaperVersionSummary, Question, RenderModel, Template } from "../../lib/types";
+import { buildCombinedAllSets, buildDocx, buildZip, bundleFolders, exportFileName, loadModel, type BundleFormat } from "../exports/docx";
 import { PaperPreview } from "../exports/PaperPreview";
 import { QuestionForm, type QuestionDraft } from "../questions/QuestionForm";
 import { QuestionPicker } from "../questions/QuestionPicker";
@@ -24,6 +25,9 @@ type View = "paper" | "key" | "both" | "edit";
 export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.Element {
   const res = useApi<Paper>(`/papers/${id}`);
   const [paper, setPaper] = useState<Paper | null>(null);
+  const [versions, setVersions] = useState<PaperVersionSummary[]>([]);
+  const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
+  const [showVersions, setShowVersions] = useState(false);
   const [requestedView, setView] = useState<View>(edit ? "edit" : "paper");
   const [set, setSet] = useState("A");
   const [models, setModels] = useState<{ paper?: RenderModel; key?: RenderModel }>({});
@@ -36,34 +40,55 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
   const { toast, confirm } = useUi();
   const getActions = useResourceActions("papers");
   const canEdit = paper ? getActions(paper).canEdit : false;
-  const view = requestedView === "edit" && (!canEdit || paper?.status === "finalised") ? "paper" : requestedView;
+  const viewingOldVersion = selectedVersion !== null && paper !== null && selectedVersion !== paper.version;
+  const view = requestedView === "edit" && (!canEdit || paper?.status === "finalised" || viewingOldVersion) ? "paper" : requestedView;
 
+  const refreshVersions = (paperId: string): void => {
+    get<PaperVersionSummary[]>(`/papers/${paperId}/versions`).then(setVersions).catch(() => undefined);
+  };
   useEffect(() => {
     if (res.data) {
       setPaper(res.data);
+      setSelectedVersion(null);
+      refreshVersions(res.data.id);
     }
   }, [res.data]);
+  const activeVersion = versions.find((v) => v.versionNo === selectedVersion);
+  const activeSets = viewingOldVersion && activeVersion?.sets.length ? activeVersion.sets : (paper?.sets ?? ["A"]);
+  useEffect(() => {
+    if (activeSets.length && !activeSets.includes(set)) setSet(activeSets[0]!);
+  }, [activeSets, set]);
   useEffect(() => {
     if (!paper || view === "edit") return;
     let alive = true;
-    Promise.all([loadModel(paper.id, set, "question_paper"), view !== "paper" ? loadModel(paper.id, set, "answer_key") : Promise.resolve(undefined)])
+    const versionParam = viewingOldVersion && selectedVersion !== null ? selectedVersion : undefined;
+    Promise.all([
+      loadModel(paper.id, set, "question_paper", versionParam),
+      view !== "paper" ? loadModel(paper.id, set, "answer_key", versionParam) : Promise.resolve(undefined),
+    ])
       .then(([p, k]) => alive && setModels({ paper: p, key: k }))
       .catch((e: unknown) => toast(errorMessage(e), { tone: "error" }));
     return () => {
       alive = false;
     };
-  }, [paper, set, view, toast]);
+  }, [paper, set, view, viewingOldVersion, selectedVersion, toast]);
 
   if (res.loading && !paper) return <Loading />;
   if (res.error || !paper) return <ErrorState error={res.error} onRetry={res.reload} />;
   const finalised = paper.status === "finalised";
   const { canDelete } = getActions(paper);
   const items = paper.items ?? [];
+  const versionParam = viewingOldVersion && selectedVersion !== null ? selectedVersion : undefined;
+  const applyPaperUpdate = (updated: Paper): void => {
+    setPaper(updated);
+    setSelectedVersion(null);
+    refreshVersions(updated.id);
+  };
   const run = async (label: string, fn: () => Promise<Paper | void>, msg?: string): Promise<void> => {
     setBusy(label);
     try {
       const p = await fn();
-      if (p) setPaper(p);
+      if (p) applyPaperUpdate(p);
       if (msg) toast(msg);
     } catch (e) {
       toast(errorMessage(e), { tone: "error" });
@@ -74,7 +99,7 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
   const download = async (kind: "question_paper" | "answer_key"): Promise<void> => {
     setBusy(`docx-${kind}`);
     try {
-      const m = await loadModel(paper.id, set, kind);
+      const m = await loadModel(paper.id, set, kind, versionParam);
       downloadBlob(await buildDocx(m), exportFileName(m, "docx"));
       await post(`/papers/${paper.id}/exports`, { setCode: set, kind, format: "docx" });
     } catch (e) {
@@ -85,10 +110,26 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
   };
   const pdf = async (kind: "question_paper" | "answer_key"): Promise<void> => {
     await run(`pdf-${kind}`, async () => {
-      const [m, { buildPdf }] = await Promise.all([loadModel(paper.id, set, kind), import("../exports/pdf")]);
+      const [m, { buildPdf }] = await Promise.all([loadModel(paper.id, set, kind, versionParam), import("../exports/pdf")]);
       downloadBlob(await buildPdf(m), exportFileName(m, "pdf"));
       await post(`/papers/${paper.id}/exports`, { setCode: set, kind, format: "pdf" });
     });
+  };
+  const downloadAllSetsSingle = async (kind: "question_paper" | "answer_key", ext: "pdf" | "docx"): Promise<void> => {
+    await run(`all-${ext}-${kind}`, async () => {
+      const result = await buildCombinedAllSets(paper.id, activeSets, kind, ext, versionParam);
+      downloadBlob(result.blob, result.name);
+      await post(`/papers/${paper.id}/exports`, { setCode: "ALL", kind, format: ext });
+    }, `Downloaded all ${activeSets.length} sets (${kind === "answer_key" ? "Answer keys" : "Question papers"}) in one ${ext.toUpperCase()}`);
+  };
+  const restoreVersion = async (versionNo: number): Promise<void> => {
+    if (!(await confirm({
+      title: `Restore version ${versionNo}?`,
+      message: `The paper will be restored to version ${versionNo} and saved as a new latest version (v${paper.version + 1}). Previous versions remain available in history.`,
+      confirmLabel: "Restore version",
+    }))) return;
+    await run(`restore-${versionNo}`, () => post<Paper>(`/papers/${paper.id}/versions/${versionNo}/restore`), `Restored version ${versionNo}`);
+    setShowVersions(false);
   };
   const reorder = async (section: "mcq" | "descriptive", ids: string[]): Promise<void> =>
     run("order", () => put<Paper>(`/papers/${paper.id}/order`, { section, itemIds: ids }));
@@ -155,51 +196,96 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
         </div>
       ) : null}
       <section className="card tight download-bar" aria-label="Sets and downloads">
-        <div className="download-set">
-          <span className="label" id="set-picker-label">Set</span>
-          {paper.sets.length <= 8 ? (
-            <Segmented label="Set" value={set} onChange={setSet} options={paper.sets.map((s) => ({ value: s, label: s }))} />
-          ) : (
-            <select aria-labelledby="set-picker-label" value={set} onChange={(e) => setSet(e.target.value)} className="set-select">
-              {paper.sets.map((s) => <option key={s} value={s}>Set {s}</option>)}
-            </select>
-          )}
+        <div className="download-bar-row">
+          <div className="download-set">
+            <span className="label" id="set-picker-label">Set</span>
+            {activeSets.length <= 8 ? (
+              <Segmented label="Set" value={set} onChange={setSet} options={activeSets.map((s) => ({ value: s, label: s }))} />
+            ) : (
+              <select aria-labelledby="set-picker-label" value={set} onChange={(e) => setSet(e.target.value)} className="set-select">
+                {activeSets.map((s) => <option key={s} value={s}>Set {s}</option>)}
+              </select>
+            )}
+          </div>
+          <div className="download-group" role="group" aria-label={`Question paper, set ${set}`}>
+            <span className="label">Question paper (Set {set})</span>
+            <Button size="sm" icon="download" busy={busy === "pdf-question_paper"} onClick={() => void pdf("question_paper")}>PDF</Button>
+            <Button size="sm" icon="download" busy={busy === "docx-question_paper"} onClick={() => void download("question_paper")}>DOCX</Button>
+          </div>
+          <div className="download-group" role="group" aria-label={`Answer key, set ${set}`}>
+            <span className="label">Answer key (Set {set})</span>
+            <Button size="sm" icon="download" busy={busy === "pdf-answer_key"} onClick={() => void pdf("answer_key")}>PDF</Button>
+            <Button size="sm" icon="download" busy={busy === "docx-answer_key"} onClick={() => void download("answer_key")}>DOCX</Button>
+          </div>
         </div>
-        <div className="download-group" role="group" aria-label={`Question paper, set ${set}`}>
-          <span className="label">Question paper</span>
-          <Button size="sm" icon="download" busy={busy === "pdf-question_paper"} onClick={() => void pdf("question_paper")}>PDF</Button>
-          <Button size="sm" icon="download" busy={busy === "docx-question_paper"} onClick={() => void download("question_paper")}>DOCX</Button>
-        </div>
-        <div className="download-group" role="group" aria-label={`Answer key, set ${set}`}>
-          <span className="label">Answer key</span>
-          <Button size="sm" icon="download" busy={busy === "pdf-answer_key"} onClick={() => void pdf("answer_key")}>PDF</Button>
-          <Button size="sm" icon="download" busy={busy === "docx-answer_key"} onClick={() => void download("answer_key")}>DOCX</Button>
-        </div>
-        {paper.sets.length > 1 ? (
-          <div className="download-group">
-            <Button size="sm" variant="primary" icon="download" onClick={() => setBundling(true)}>All {paper.sets.length} sets (ZIP)</Button>
+        {activeSets.length > 1 ? (
+          <div className="download-bar-row">
+            <div className="download-group" role="group" aria-label="All sets question papers in a single file">
+              <span className="label">All {activeSets.length} sets — Question papers</span>
+              <Button size="sm" icon="download" busy={busy === "all-pdf-question_paper"} onClick={() => void downloadAllSetsSingle("question_paper", "pdf")}>Single PDF</Button>
+              <Button size="sm" icon="download" busy={busy === "all-docx-question_paper"} onClick={() => void downloadAllSetsSingle("question_paper", "docx")}>Single DOCX</Button>
+            </div>
+            <div className="download-group" role="group" aria-label="All sets answer keys in a single file">
+              <span className="label">All {activeSets.length} sets — Answer keys</span>
+              <Button size="sm" icon="download" busy={busy === "all-pdf-answer_key"} onClick={() => void downloadAllSetsSingle("answer_key", "pdf")}>Single PDF</Button>
+              <Button size="sm" icon="download" busy={busy === "all-docx-answer_key"} onClick={() => void downloadAllSetsSingle("answer_key", "docx")}>Single DOCX</Button>
+            </div>
+            <div className="download-group">
+              <Button size="sm" variant="primary" icon="download" disabled={viewingOldVersion} onClick={() => setBundling(true)}>Separate files (ZIP)</Button>
+            </div>
           </div>
         ) : null}
       </section>
+      {versions.length > 0 ? (
+        <section className="card tight version-bar" aria-label="Version history">
+          <span className="label" id="version-picker-label">Version</span>
+          <select aria-labelledby="version-picker-label" className="version-select"
+            value={String(selectedVersion ?? paper.version)}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              setSelectedVersion(v === paper.version ? null : v);
+            }}>
+            {versions.map((v) => (
+              <option key={v.versionNo} value={String(v.versionNo)}>
+                v{v.versionNo}{v.versionNo === paper.version ? " (latest)" : ""} — {v.summary} ({fmtDateTime(v.createdAt)})
+              </option>
+            ))}
+          </select>
+          <Button size="sm" onClick={() => setShowVersions(true)}>Version history ({versions.length})</Button>
+          {viewingOldVersion ? (
+            <>
+              <Badge tone="amber">Viewing v{selectedVersion} (previous version)</Badge>
+              <Button size="sm" onClick={() => setSelectedVersion(null)}>Back to latest (v{paper.version})</Button>
+              {canEdit && !finalised ? (
+                <Button size="sm" variant="primary" busy={busy === `restore-${selectedVersion}`} onClick={() => void restoreVersion(selectedVersion!)}>
+                  Restore v{selectedVersion}
+                </Button>
+              ) : null}
+            </>
+          ) : (
+            <span className="small muted">Always showing latest version (v{paper.version}). {!finalised && canEdit ? "Every edit saves a new version until finalised." : ""}</span>
+          )}
+        </section>
+      ) : null}
       <Tabs value={view} onChange={setView} tabs={[
         { value: "paper", label: "Question paper" }, { value: "key", label: "Answer key" },
         ...(wide ? [{ value: "both" as View, label: "Side by side" }] : []),
-        ...(canEdit && !finalised ? [{ value: "edit" as View, label: "Edit questions" }] : []),
+        ...(canEdit && !finalised && !viewingOldVersion ? [{ value: "edit" as View, label: "Edit paper" }] : []),
       ]} />
-      {view === "paper" ? (models.paper ? <PaperPreview model={models.paper} key={`paper-${id}-${set}`} paginated /> : <Loading />) : null}
-      {view === "key" ? (models.key ? <PaperPreview model={models.key} key={`key-${id}-${set}`} paginated /> : <Loading />) : null}
+      {view === "paper" ? (models.paper ? <PaperPreview model={models.paper} key={`paper-${id}-${set}-${selectedVersion ?? paper.version}`} paginated /> : <Loading />) : null}
+      {view === "key" ? (models.key ? <PaperPreview model={models.key} key={`key-${id}-${set}-${selectedVersion ?? paper.version}`} paginated /> : <Loading />) : null}
       {view === "both" ? (
         models.paper && models.key ? <div className="split preview-panes">
-          <section aria-label="Question paper preview" tabIndex={0}><PaperPreview model={models.paper} key={`paper-${id}-${set}`} paginated /></section>
-          <section aria-label="Answer key preview" tabIndex={0}><PaperPreview model={models.key} key={`key-${id}-${set}`} paginated /></section>
+          <section aria-label="Question paper preview" tabIndex={0}><PaperPreview model={models.paper} key={`paper-${id}-${set}-${selectedVersion ?? paper.version}`} paginated /></section>
+          <section aria-label="Answer key preview" tabIndex={0}><PaperPreview model={models.key} key={`key-${id}-${set}-${selectedVersion ?? paper.version}`} paginated /></section>
         </div> : <Loading />
       ) : null}
       {view === "edit" ? (
         <>
           <div className="row" style={{ marginBottom: 12 }}>
             <Button icon="plus" onClick={() => setAdding(true)}>Add from bank</Button>
-            <Button icon="edit" onClick={() => setEditingDetails(true)}>Edit details</Button>
-            <span className="small muted">Changes save automatically. Edits apply to this paper only unless you choose to update the bank too.</span>
+            <Button icon="edit" onClick={() => setEditingDetails(true)}>Edit details &amp; parameters</Button>
+            <span className="small muted">Every edit saves a new version (currently v{paper.version}) so you can revert anytime before finalising.</span>
           </div>
           {(["mcq", "descriptive"] as const).map((sec) => {
             const list = items.filter((x) => x.section === sec);
@@ -220,12 +306,24 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
         </>
       ) : null}
       <p className="small muted" style={{ marginTop: 12 }}>
-        Created {fmtDateTime(paper.createdAt)} by {paper.createdByName}. Seed {paper.seed}. {paper.exportCount} download(s) recorded.
+        Created {fmtDateTime(paper.createdAt)} by {paper.createdByName}. Seed {paper.seed}. Version {paper.version}. {paper.exportCount} download(s) recorded.
       </p>
-      {editItem ? <EditItemDialog paper={paper} item={editItem} onClose={() => setEditItem(null)} onSaved={(p) => { setPaper(p); setEditItem(null); toast("Question updated"); }} /> : null}
-      {adding ? <AddDialog paper={paper} onClose={() => setAdding(false)} onSaved={(p) => { setPaper(p); setAdding(false); toast("Questions added"); }} /> : null}
+      {editItem ? <EditItemDialog paper={paper} item={editItem} onClose={() => setEditItem(null)} onSaved={(p) => { applyPaperUpdate(p); setEditItem(null); toast("Question updated (new version saved)"); }} /> : null}
+      {adding ? <AddDialog paper={paper} onClose={() => setAdding(false)} onSaved={(p) => { applyPaperUpdate(p); setAdding(false); toast("Questions added (new version saved)"); }} /> : null}
       {bundling ? <BundleDialog paper={paper} onClose={() => setBundling(false)} /> : null}
-      {editingDetails ? <DetailsDialog paper={paper} onClose={() => setEditingDetails(false)} onSaved={(p) => { setPaper(p); setEditingDetails(false); toast("Details saved"); }} /> : null}
+      {editingDetails ? <DetailsDialog paper={paper} onClose={() => setEditingDetails(false)} onSaved={(p) => { applyPaperUpdate(p); setEditingDetails(false); toast("Details and parameters saved (new version saved)"); }} /> : null}
+      {showVersions ? (
+        <VersionHistoryDialog
+          paper={paper}
+          versions={versions}
+          selectedVersion={selectedVersion ?? paper.version}
+          canRestore={canEdit && !finalised}
+          busy={busy}
+          onClose={() => setShowVersions(false)}
+          onPreview={(v) => { setSelectedVersion(v === paper.version ? null : v); setShowVersions(false); }}
+          onRestore={(v) => void restoreVersion(v)}
+        />
+      ) : null}
     </>
   );
 }
@@ -306,7 +404,9 @@ function EditItemDialog({ paper, item, onClose, onSaved }: { paper: Paper; item:
       } else {
         onSaved(await patch<Paper>(`/papers/${paper.id}/items/${item.id}`, {
           stem: d.stem, options: d.type === "mcq" ? d.options.filter((o) => o.text.trim()) : undefined, modelAnswer: d.modelAnswer,
-          explanation: d.explanation, notes: d.notes, marks: Number(d.marks), language: d.language,
+          explanation: d.explanation, notes: d.notes, marks: Number(d.marks),
+          ...(d.type === "mcq" && paper.config?.negativeMarkMode !== "percentage" ? { negativeMark: Number(d.negativeMark) || 0 } : {}),
+          difficulty: d.difficulty, language: d.language,
           ...(legacyLines ? { answerLines: Number(lines) } : {}), alsoUpdateBank: alsoBank,
         }));
       }
@@ -374,30 +474,66 @@ function DetailsDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () 
   const [tpl, setTpl] = useState(paper.templateId);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
   const [space, setSpace] = useState<AnswerSpaceDraft>(paper.answerLayout
     ? { ...paper.answerLayout, linesPerQuestion: String(paper.answerLayout.linesPerQuestion) }
     : { lines: (paper.answerLines ?? startingAnswerLines) > 0, perPage: 0, linesPerQuestion: String(paper.answerLines || startingAnswerLines) });
   const [pageSize, setPageSize] = useState<PageSize | "">(paper.pageSize ?? "");
   const [useUniformLines, setUseUniformLines] = useState(paper.answerLines !== undefined || !!paper.answerLayout);
+  const [sets, setSets] = useState<number>(paper.sets.length || paper.config?.sets || 1);
+  const [shuffleQuestions, setShuffleQuestions] = useState<boolean>(paper.config?.shuffleQuestions ?? true);
+  const [shuffleOptions, setShuffleOptions] = useState<boolean>(paper.config?.shuffleOptions ?? false);
+  const initialNegMode = paper.config?.negativeMarkMode === "percentage"
+    ? "percentage"
+    : paper.negativeMarkOverride === undefined
+      ? (paper.items?.some((x) => x.section === "mcq" && x.negativeMark > 0) ? "question" : "off")
+      : paper.negativeMarkOverride === 0 ? "off" : "absolute";
+  const [negMode, setNegMode] = useState<"off" | "absolute" | "percentage" | "question">(initialNegMode);
+  const [negAmount, setNegAmount] = useState<string>(String(
+    paper.config?.negativeMarkMode === "percentage"
+      ? (paper.config.negativeMarkOverride ?? 0)
+      : (paper.negativeMarkOverride ?? 0),
+  ));
   const lineError = useUniformLines ? answerSpaceError(space) : undefined;
+  const setLimit = maxDistinctSets(paper.mcqCount, paper.descriptiveCount);
+  const setsError = !Number.isInteger(sets) || sets < 1 ? `Enter a whole number from 1 to ${setLimit}.`
+    : sets > setLimit ? `At most ${setLimit} set${setLimit === 1 ? "" : "s"}. ${setLimitExplanation(paper.mcqCount, paper.descriptiveCount)}` : undefined;
   const template = templates.find((t) => t.id === tpl);
   const templateLanguage = labelLanguageOptions.find((o) => o.value === (template?.settings.labelLanguage ?? "en"))?.label ?? "English";
   const templateBreak: QuestionBreak = template?.settings.questionBreak ?? "keep";
   useEffect(() => {
     get<Template[]>("/templates").then(setTemplates).catch(() => undefined);
   }, []);
+  const save = async (): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    try {
+      const cleanDetails: PaperDetails = {
+        ...d,
+        mcqInstructions: d.mcqInstructions?.trim() ? d.mcqInstructions : undefined,
+        descriptiveInstructions: d.descriptiveInstructions?.trim() ? d.descriptiveInstructions : undefined,
+      };
+      onSaved(await patch<Paper>(`/papers/${paper.id}`, {
+        details: cleanDetails,
+        templateId: tpl,
+        pageSize,
+        sets,
+        shuffleQuestions: sets > 1 && shuffleQuestions,
+        shuffleOptions: sets > 1 && shuffleOptions,
+        negativeMarkMode: negMode,
+        ...(negMode === "absolute" || negMode === "percentage" ? { negativeMarkOverride: Number(negAmount) || 0 } : {}),
+        ...(useUniformLines ? { answerLayout: answerSpacePayload(space) } : {}),
+      }));
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
-    <Dialog title="Paper details" wide onClose={onClose} footer={<>
+    <Dialog title="Paper details and parameters" wide onClose={onClose} footer={<>
       <Button onClick={onClose}>Cancel</Button>
-      <Button variant="primary" disabled={!!lineError} onClick={async () => {
-        try {
-          onSaved(await patch<Paper>(`/papers/${paper.id}`, {
-            details: d, templateId: tpl, pageSize, ...(useUniformLines ? { answerLayout: answerSpacePayload(space) } : {}),
-          }));
-        } catch (e) {
-          setError(e);
-        }
-      }}>Save</Button>
+      <Button variant="primary" busy={busy} disabled={!!lineError || !!setsError} onClick={() => void save()}>Save new version</Button>
     </>}>
       <FormError error={error} />
       <TextField label="Title (optional)" value={d.title} onChange={(v) => setD({ ...d, title: v })} />
@@ -411,7 +547,7 @@ function DetailsDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () 
         <SelectField label="Page size" value={pageSize} onChange={setPageSize}
           options={[{ value: "", label: `Template default (${template?.settings.pageSize ?? "A4"})` },
             ...pageSizeNames.map((name) => ({ value: name, label: pageSizes[name].label }))]} />
-        <SelectField label="Paper language (headings and labels)" value={d.labelLanguage ?? ""}
+        <SelectField label="Paper language (headings, instructions and labels)" value={d.labelLanguage ?? ""}
           onChange={(v) => setD({ ...d, labelLanguage: (v || undefined) as LabelLanguage | undefined })}
           options={[{ value: "", label: `Template default (${templateLanguage})` }, ...labelLanguageOptions.map((o) => ({ value: o.value, label: o.label }))]} />
         <SelectField label="Questions near the end of a page" value={d.questionBreak ?? ""}
@@ -421,9 +557,44 @@ function DetailsDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () 
       </div>
       <Check label="Show the set number on question papers and answer keys"
         checked={d.showSetNumber ?? template?.settings.display.set === true} onChange={(v) => setD({ ...d, showSetNumber: v })} />
-      <TextField label="Additional instructions" multiline value={d.instructions} onChange={(v) => setD({ ...d, instructions: v })} />
+      <h3>Instructions</h3>
+      <TextField label="Additional general instructions" multiline value={d.instructions} onChange={(v) => setD({ ...d, instructions: v })}
+        hint="Appended after the template's general instructions. A separator line is added when instructions are present." />
+      <div className="grid cols-2">
+        <TextField label="MCQ section instructions (optional override)" multiline rows={2} value={d.mcqInstructions ?? ""}
+          onChange={(v) => setD({ ...d, mcqInstructions: v })} hint="Leave blank to use the template's MCQ instructions (in the paper language)." />
+        <TextField label="Descriptive section instructions (optional override)" multiline rows={2} value={d.descriptiveInstructions ?? ""}
+          onChange={(v) => setD({ ...d, descriptiveInstructions: v })} hint="Leave blank to use the template's descriptive instructions (in the paper language)." />
+      </div>
       <TextField label="Footer text (optional)" maxLength={maxPaperFooterLength} value={d.footerText ?? ""}
         onChange={(v) => setD({ ...d, footerText: v })} hint="Leave blank to use the template’s footer text. Text appears over the footer image when one is present." />
+      <h3>Sets and shuffling</h3>
+      <div className="grid cols-2 align-start">
+        <TextField label="Number of sets" type="number" min={1} max={setLimit} value={sets ? String(sets) : ""}
+          onChange={(v) => setSets(v === "" ? 0 : Math.floor(Number(v)))} error={setsError}
+          hint={setsError ? undefined : `${sets <= 1 ? "Set A" : `Sets A to ${setCode(sets - 1)}`}. Up to ${setLimit} for ${paper.mcqCount} MCQ and ${paper.descriptiveCount} descriptive questions.`} />
+        <div className="check-group">
+          {sets > 1 ? (
+            <>
+              <Check label="Shuffle question order across sets" checked={shuffleQuestions} onChange={setShuffleQuestions} />
+              <Check label="Shuffle answer options across sets" checked={shuffleOptions} onChange={setShuffleOptions} />
+            </>
+          ) : <p className="small muted">Increase sets above 1 to shuffle questions or options across sets.</p>}
+        </div>
+      </div>
+      <h3>Negative marking (MCQs)</h3>
+      <div className="grid cols-2">
+        <SelectField label="Deduction mode" value={negMode} onChange={(v) => setNegMode(v as typeof negMode)} options={[
+          { value: "off", label: "Off (0 marks deducted)" },
+          { value: "absolute", label: "Fixed amount (marks)" },
+          { value: "percentage", label: "Percentage of question marks" },
+          { value: "question", label: "Use question bank deductions" },
+        ]} />
+        {negMode === "absolute" || negMode === "percentage" ? (
+          <TextField label={negMode === "percentage" ? "Deduction per wrong answer (%)" : "Deduction per wrong answer (marks)"}
+            type="number" min={0} max={100} step="0.01" value={negAmount} onChange={setNegAmount} />
+        ) : null}
+      </div>
       <h3>Descriptive answer space</h3>
       {paper.answerLines === undefined && !paper.answerLayout ? (
         <Check label="Use one answer-space setting for this paper" checked={useUniformLines} onChange={setUseUniformLines} />
@@ -432,6 +603,65 @@ function DetailsDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () 
         <AnswerSpaceFields value={space} onChange={setSpace} pageSize={pageSize || template?.settings.pageSize || "A4"}
           fontSize={template?.settings.fontSize} design={template?.settings.design} hasFooterArtwork={!!template && !!paperBranding(template).footerArtwork} />
       ) : null}
+    </Dialog>
+  );
+}
+
+function VersionHistoryDialog({ paper, versions, selectedVersion, canRestore, busy, onClose, onPreview, onRestore }: {
+  paper: Paper; versions: PaperVersionSummary[]; selectedVersion: number; canRestore: boolean; busy: string;
+  onClose: () => void; onPreview: (versionNo: number) => void; onRestore: (versionNo: number) => void;
+}): JSX.Element {
+  return (
+    <Dialog title={`Version history — ${paper.publicId}`} wide onClose={onClose} footer={<Button onClick={onClose}>Close</Button>}>
+      <p className="small muted">
+        Every edit saves a version snapshot. You can preview any previous version, or restore it as the new latest version until the paper is finalised.
+      </p>
+      <div className="table-wrap">
+        <table className="rtable">
+          <thead>
+            <tr>
+              <th scope="col">Version</th>
+              <th scope="col">Change</th>
+              <th scope="col">Questions / Marks</th>
+              <th scope="col">Sets</th>
+              <th scope="col">Saved</th>
+              <th scope="col">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {versions.map((v) => {
+              const isLatest = v.versionNo === paper.version;
+              const isSelected = v.versionNo === selectedVersion;
+              return (
+                <tr key={v.versionNo}>
+                  <td data-label="Version">
+                    <strong>v{v.versionNo}</strong>{" "}
+                    {isLatest ? <Badge tone="blue">latest</Badge> : null}
+                    {!isLatest && isSelected ? <Badge tone="amber">viewing</Badge> : null}
+                  </td>
+                  <td data-label="Change">{v.summary || "Updated paper"}</td>
+                  <td data-label="Questions / Marks">{v.mcqCount} MCQ + {v.descriptiveCount} desc ({fmtMarks(v.totalMarks)} marks)</td>
+                  <td data-label="Sets">{v.sets.length}</td>
+                  <td data-label="Saved">
+                    <div>{fmtDateTime(v.createdAt)}</div>
+                    {v.createdByName ? <div className="small muted">{v.createdByName}</div> : null}
+                  </td>
+                  <td data-label="Actions">
+                    <div className="row" style={{ gap: 6 }}>
+                      <Button size="sm" variant={isSelected ? "primary" : "default"} onClick={() => onPreview(v.versionNo)}>
+                        {isLatest ? "View latest" : "Preview"}
+                      </Button>
+                      {!isLatest && canRestore ? (
+                        <Button size="sm" busy={busy === `restore-${v.versionNo}`} onClick={() => onRestore(v.versionNo)}>Restore</Button>
+                      ) : null}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </Dialog>
   );
 }

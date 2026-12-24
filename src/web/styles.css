@@ -501,9 +501,13 @@ table.rtable .stem { max-width: 560px; }
 
 /* ---------- Paper page: sets and downloads ---------- */
 .download-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; }
+.download-bar-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; width: 100%; }
+.download-bar-row + .download-bar-row { padding-top: 10px; border-top: 1px solid var(--border); }
 .download-set, .download-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .download-bar .label { font-weight: 600; font-size: .875rem; color: var(--muted); }
-.download-group:last-child { margin-inline-start: auto; }
+.download-bar-row .download-group:last-child { margin-inline-start: auto; }
+.version-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-bottom: 12px; }
+.version-select { width: auto; min-width: 14rem; min-height: 36px; padding-block: 4px; }
 .download-bar .seg button { min-height: 36px; padding: 0 12px; }
 .set-select { width: auto; min-width: 9rem; min-height: 36px; padding-block: 4px; }
 .bundle-tree { list-style: none; margin: 0 0 var(--sp-4); padding: 10px 14px; background: #f6f9fa; border: 1px solid var(--border); border-radius: var(--radius-sm); display: grid; gap: 4px; }
@@ -529,10 +533,10 @@ table.rtable .stem { max-width: 560px; }
 /* ---------- Paper sheet details ---------- */
 .paper-sheet .exam-title { font-weight: 700; margin-top: 8px; font-size: 1.1em; }
 .paper-sheet .key-banner { font-weight: 700; margin-top: 4px; color: #a00; }
-.paper-sheet .general-instructions { margin: 10px 0; }
+.paper-sheet .general-instructions { margin: 10px 0 12px; padding-bottom: 8px; border-bottom: 1px solid #999; }
 .paper-sheet .sec h3 { gap: 12px; align-items: baseline; }
 .paper-sheet .sec h3 .sec-marks { white-space: nowrap; }
-.paper-sheet .sec-instructions { font-style: italic; margin: 4px 0 6px; }
+.paper-sheet .sec-instructions { font-style: italic; margin: 4px 0 8px; padding-bottom: 5px; border-bottom: 1px solid #b5b5b5; }
 /* Wrapped option text lines up under the text, not under the (A) label. */
 .paper-sheet .opts .opt { display: flex; gap: 6px; min-width: 0; }
 .paper-sheet .opts .opt-label { flex: none; }

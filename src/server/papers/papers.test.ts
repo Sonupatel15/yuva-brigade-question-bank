@@ -352,13 +352,58 @@ test("papers, templates and blueprints round-trip on the HTTP API and migrated S
   assert.equal(tooMany.error.details[0].field, "sets");
   assert.match(tooMany.error.details[0].message, /3 MCQs \(3! = 6 orders\)/);
 
-  // Labels in Kannada, set number on, and the default page-break rule.
-  const kannada = (await send<Paper>("POST", "/papers", { ...manual, details: { title: "Kannada labels", labelLanguage: "kn", showSetNumber: true } })).value;
-  const kn = (await send<Render>("GET", `/papers/${kannada.id}/render-model?set=A&kind=question_paper`)).value;
+  // Labels, instructions, and candidate fields in Kannada, set number on, and the default page-break rule.
+  const kannada = (await send<Paper>("POST", "/papers", {
+    ...manual, templateId: initial[0].id,
+    details: { title: "Kannada labels", labelLanguage: "kn", showSetNumber: true },
+  })).value;
+  const kn = (await send<Render & { template: Render["template"] & { instructions: string; candidateFields: string[] }; sections: Array<Render["sections"][number] & { instructions: string }> }>(
+    "GET", `/papers/${kannada.id}/render-model?set=A&kind=question_paper`)).value;
   assert.equal(kn.sections[0].title, "ವಿಭಾಗ ಎ - ಬಹು ಆಯ್ಕೆಯ ಪ್ರಶ್ನೆಗಳು");
   assert.equal(kn.template.labels.class, "ತರಗತಿ");
+  assert.match(kn.template.instructions, /ಎಲ್ಲಾ ಪ್ರಶ್ನೆಗಳಿಗೆ ಉತ್ತರಿಸಿ/);
+  assert.match(kn.sections[0].instructions, /ಸರಿಯಾದ ಆಯ್ಕೆಯನ್ನು ಆರಿಸಿ/);
+  assert.deepEqual(kn.template.candidateFields, ["ಹೆಸರು", "ರೋಲ್ ಸಂಖ್ಯೆ"]);
   assert.equal(kn.template.display.set, true);
   assert.equal(kn.template.questionBreak, "keep");
+
+  // Version history and full parameter editing before finalisation.
+  type VersionSummary = { versionNo: number; summary: string; totalMarks: number; mcqCount: number; descriptiveCount: number; sets: string[] };
+  const knPath = `/papers/${kannada.id}`;
+  let versions = (await send<VersionSummary[]>("GET", `${knPath}/versions`)).value;
+  assert.equal(versions.length, 1);
+  assert.equal(versions[0].versionNo, 1);
+  const editedParams = (await send<Paper>("PATCH", knPath, {
+    details: { ...kannada.details, title: "Kannada v2", mcqInstructions: "Custom MCQ rule" },
+    sets: 4, shuffleQuestions: true, shuffleOptions: true, negativeMarkMode: "absolute", negativeMarkOverride: 0.5,
+  })).value;
+  assert.equal(editedParams.version, 2);
+  assert.deepEqual(editedParams.sets, ["A", "B", "C", "D"]);
+  assert.ok(editedParams.items.every((item) => item.negativeMark === 0.5));
+  const knV2 = (await send<Render & { sections: Array<Render["sections"][number] & { instructions: string }> }>(
+    "GET", `${knPath}/render-model?set=A&kind=question_paper`)).value;
+  assert.match(knV2.sections[0].instructions, /Custom MCQ rule/);
+  const editedItem = (await send<Paper>("PATCH", `${knPath}/items/${editedParams.items[0].id}`, {
+    stem: "Edited question text for v3?", marks: 4, negativeMark: 1, difficulty: 5,
+  })).value;
+  assert.equal(editedItem.version, 3);
+  assert.equal(editedItem.items[0].negativeMark, 1);
+  assert.equal(editedItem.items[0].difficulty, 5);
+  // Previewing v1 shows original state without modifying v3.
+  const previewV1 = (await send<Render>("GET", `${knPath}/versions/1/render-model?set=A&kind=question_paper`)).value;
+  assert.equal(previewV1.paper.title, "Kannada labels");
+  assert.notEqual(previewV1.sections[0].items[0].text, "Edited question text for v3?");
+  // Restoring v1 creates v4 with v1's content and sets while preserving full history.
+  const restored = (await send<Paper>("POST", `${knPath}/versions/1/restore`)).value;
+  assert.equal(restored.version, 4);
+  assert.equal(restored.title, "Kannada labels");
+  assert.deepEqual(restored.sets, ["A", "B", "C"]);
+  versions = (await send<VersionSummary[]>("GET", `${knPath}/versions`)).value;
+  assert.deepEqual(versions.map((v) => v.versionNo), [4, 3, 2, 1]);
+  // Finalising locks version restore as well as edits.
+  await send("POST", `${knPath}/finalise`);
+  await send("POST", `${knPath}/versions/2/restore`, undefined, "alice", 409);
+
   const english = (await send<Render>("GET", `/papers/${many.id}/render-model?set=A&kind=question_paper`)).value;
   assert.equal(english.sections[0].title, "Section A - Multiple Choice");
   assert.equal(english.template.display.set, false, "the set number is hidden unless switched on");

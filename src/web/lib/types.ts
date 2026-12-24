@@ -140,6 +140,8 @@ export interface PaperDetails {
   date: string;
   durationMinutes: number;
   instructions: string;
+  mcqInstructions?: string;
+  descriptiveInstructions?: string;
   footerText?: string;
   /** Overrides the template's label language for this paper. */
   labelLanguage?: LabelLanguage;
@@ -183,6 +185,18 @@ export interface StaffAccess {
   canGrade?: boolean;
 }
 
+export interface PaperVersionSummary {
+  versionNo: number;
+  summary: string;
+  createdAt: string;
+  createdBy?: string;
+  createdByName?: string;
+  totalMarks: number;
+  mcqCount: number;
+  descriptiveCount: number;
+  sets: string[];
+}
+
 export interface Paper extends StaffAccess {
   id: string;
   publicId: string;
@@ -193,6 +207,14 @@ export interface Paper extends StaffAccess {
   answerLayout?: AnswerLayout;
   pageSize?: PageSize;
   selectionMode: "auto" | "manual" | "mixed";
+  config?: {
+    sets?: number;
+    shuffleQuestions?: boolean;
+    shuffleOptions?: boolean;
+    negativeMarkMode?: "absolute" | "percentage";
+    negativeMarkOverride?: number;
+  };
+  negativeMarkOverride?: number;
   seed: number;
   status: "draft" | "kept" | "finalised";
   revision: number;
