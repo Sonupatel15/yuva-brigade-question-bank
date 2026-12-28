@@ -7,6 +7,7 @@ import { useCursorPage, useDebounced } from "../../lib/hooks";
 import { Link, setQuery, useLocation } from "../../lib/router";
 import { refreshTaxonomy } from "../../lib/taxonomy";
 import type { Question } from "../../lib/types";
+import { ExportDialog } from "./ExportDialog";
 import { emptyFilter, filterQuery, inclusionOptions, QuestionFilters, type QFilter } from "./filters";
 
 export function QuestionStem({ q }: { q: Question }): JSX.Element {
@@ -34,6 +35,7 @@ export function QuestionList(): JSX.Element {
   const debounced = useDebounced(filter, 300);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulk, setBulk] = useState<BulkAction | null>(null);
+  const [exporting, setExporting] = useState(false);
   const { toast, confirm } = useUi();
 
   const { data: page, error, loading, reload, controls } = useCursorPage<Question>("/questions", { type: tab, ...filterQuery(debounced), limit: 25 });
@@ -79,6 +81,7 @@ export function QuestionList(): JSX.Element {
             <Link className="btn" to="/imports/new">
               <Icon name="upload" size={18} /> Import
             </Link>
+            <Button icon="download" onClick={() => setExporting(true)}>Export</Button>
             <Link className="btn primary" to={`/questions/new?type=${tab}`}>
               <Icon name="plus" size={18} /> New question
             </Link>
@@ -99,6 +102,7 @@ export function QuestionList(): JSX.Element {
           <Button size="sm" onClick={() => setBulk("set_difficulty")}>Difficulty</Button>
           <Button size="sm" onClick={() => setBulk("set_marks")}>Marks</Button>
           <Button size="sm" onClick={() => setBulk("set_inclusion")}>Include in paper</Button>
+          <Button size="sm" icon="download" onClick={() => setExporting(true)}>Export</Button>
           <Button size="sm" variant="danger" onClick={() => setBulk("delete")}>Delete</Button>
           <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>Clear</Button>
         </div>
@@ -162,6 +166,9 @@ export function QuestionList(): JSX.Element {
             </div>
           </>
         )
+      ) : null}
+      {exporting ? (
+        <ExportDialog filter={filter} selected={page?.items.filter((q) => selected.has(q.id)) ?? []} onClose={() => setExporting(false)} />
       ) : null}
       {bulk ? (
         <BulkDialog action={bulk} ids={Array.from(selected)} onClose={() => setBulk(null)} onDone={(n) => {
