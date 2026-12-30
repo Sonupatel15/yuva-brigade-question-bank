@@ -1,10 +1,11 @@
-import { useEffect, useState, type DragEvent } from "react";
+import { useEffect, useMemo, useState, type DragEvent } from "react";
 import { paperBranding } from "../../../shared/paper-branding";
 import { labelLanguageOptions, type LabelLanguage } from "../../../shared/paper-labels";
 import {
   maxAnswerLines, maxPaperFooterLength, pageSizeNames, pageSizes, questionBreakOptions, startingAnswerLines, type PageSize, type QuestionBreak,
 } from "../../../shared/paper-layout";
 import { maxDistinctSets, setCode, setLimitExplanation } from "../../../shared/paper-sets";
+import { allowedCommon, combinationLimitExplanation, maxCombinationSets, type CombinationPlan, type MultiSetConfig } from "../../../shared/paper-combinations";
 import { Icon } from "../../components/icons";
 import { Badge, Button, Check, Dialog, Difficulty, ErrorState, FormError, Loading, PageHead, Pagination, Segmented, SelectField, StatusBadge, Tabs, TextField, useUi } from "../../components/ui";
 import { ApiError, del, errorMessage, get, patch, post, put } from "../../lib/api";
@@ -78,6 +79,7 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
   const finalised = paper.status === "finalised";
   const { canDelete } = getActions(paper);
   const items = paper.items ?? [];
+  const multiSet = paper.config?.multiSet;
   const versionParam = viewingOldVersion && selectedVersion !== null ? selectedVersion : undefined;
   const applyPaperUpdate = (updated: Paper): void => {
     setPaper(updated);
@@ -183,10 +185,22 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
       />
       <div className="grid cols-4" style={{ marginBottom: 16 }}>
         <div className="stat"><div className="n mono" style={{ fontSize: "1.1rem" }}>{paper.publicId}</div><div className="l">Paper ID (revision {paper.revision})</div></div>
-        <div className="stat"><div className="n">{paper.mcqCount} + {paper.descriptiveCount}</div><div className="l">MCQ + descriptive</div></div>
-        <div className="stat"><div className="n">{fmtMarks(paper.totalMarks)}</div><div className="l">Total marks</div></div>
+        {multiSet ? <>
+          <div className="stat"><div className="n">{multiSet.mcqPerSet} + {multiSet.descriptivePerSet}</div><div className="l">Per set, from a pool of {paper.mcqCount} + {paper.descriptiveCount}</div></div>
+          <div className="stat"><div className="n">{multiSet.maxSimilarity}%</div><div className="l">Maximum similarity between sets</div></div>
+        </> : <>
+          <div className="stat"><div className="n">{paper.mcqCount} + {paper.descriptiveCount}</div><div className="l">MCQ + descriptive</div></div>
+          <div className="stat"><div className="n">{fmtMarks(paper.totalMarks)}</div><div className="l">Total marks</div></div>
+        </>}
         <div className="stat"><div className="n">{paper.sets.length}</div><div className="l">{paper.sets.length === 1 ? "Set (A)" : `Sets (A to ${paper.sets.at(-1)})`}</div></div>
       </div>
+      {multiSet ? (
+        <div className="alert info">
+          Multiple sets: each set has its own {multiSet.mcqPerSet + multiSet.descriptivePerSet} questions from this paper&apos;s pool of {items.length}, and any two sets share at most{" "}
+          {allowedCommon(multiSet.mcqPerSet + multiSet.descriptivePerSet, multiSet.maxSimilarity)} of them ({multiSet.maxSimilarity}%), whatever their question numbers.
+          Total marks are shown on each set.
+        </div>
+      ) : null}
       {paper.generationNotes.length ? (
         <div className="alert info"><strong>Difficulty substitutions:</strong><ul>{paper.generationNotes.map((n, i) => <li key={i}>{n}</li>)}</ul></div>
       ) : null}
@@ -285,6 +299,12 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
           <div className="row" style={{ marginBottom: 12 }}>
             <Button icon="plus" onClick={() => setAdding(true)}>Add from bank</Button>
             <Button icon="edit" onClick={() => setEditingDetails(true)}>Edit details &amp; parameters</Button>
+            {multiSet ? (
+              <Button icon="swap" busy={busy === "reshuffle"} onClick={async () => {
+                if (await confirm({ title: "Reshuffle sets?", message: `Every set gets a new combination of questions from the pool, within the ${multiSet.maxSimilarity}% similarity limit. A new version is saved, so you can restore the current sets later.`, confirmLabel: "Reshuffle" }))
+                  void run("reshuffle", () => patch<Paper>(`/papers/${paper.id}`, { details: paper.details, templateId: paper.templateId, reshuffle: true }), "Sets reshuffled (new version saved)");
+              }}>Reshuffle sets</Button>
+            ) : null}
             <span className="small muted">Every edit saves a new version (currently v{paper.version}) so you can revert anytime before finalising.</span>
           </div>
           {(["mcq", "descriptive"] as const).map((sec) => {
@@ -292,7 +312,7 @@ export function PaperDetail({ id, edit }: { id: string; edit?: boolean }): JSX.E
             if (!list.length) return null;
             return (
               <section key={sec} className="card">
-                <h2>{sec === "mcq" ? "Section A - Multiple choice" : "Section B - Descriptive"} ({list.length}, {fmtMarks(list.reduce((s, x) => s + x.marks, 0))} marks)</h2>
+                <h2>{sec === "mcq" ? "Section A - Multiple choice" : "Section B - Descriptive"} ({list.length}, {fmtMarks(list.reduce((s, x) => s + x.marks, 0))} marks){multiSet ? " - question pool" : ""}</h2>
                 <ItemList items={list} busy={!!busy} onReorder={(ids) => void reorder(sec, ids)} onMove={move}
                   onEdit={setEditItem}
                   onReplace={(it) => void run("rep", () => post<Paper>(`/papers/${paper.id}/items/${it.id}/replace`, { mode: "random" }), "Question replaced")}
@@ -495,9 +515,22 @@ function DetailsDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () 
       : (paper.negativeMarkOverride ?? 0),
   ));
   const lineError = useUniformLines ? answerSpaceError(space) : undefined;
-  const setLimit = maxDistinctSets(paper.mcqCount, paper.descriptiveCount);
-  const setsError = !Number.isInteger(sets) || sets < 1 ? `Enter a whole number from 1 to ${setLimit}.`
-    : sets > setLimit ? `At most ${setLimit} set${setLimit === 1 ? "" : "s"}. ${setLimitExplanation(paper.mcqCount, paper.descriptiveCount)}` : undefined;
+  const [multi, setMulti] = useState<MultiSetConfig | undefined>(paper.config?.multiSet);
+  const plan: CombinationPlan | undefined = useMemo(() => multi && {
+    mcqPool: paper.mcqCount, descriptivePool: paper.descriptiveCount,
+    mcqPerSet: multi.mcqPerSet, descriptivePerSet: multi.descriptivePerSet, maxSimilarity: multi.maxSimilarity,
+  }, [multi?.mcqPerSet, multi?.descriptivePerSet, multi?.maxSimilarity, paper.mcqCount, paper.descriptiveCount]);
+  const setLimit = useMemo(() => plan ? maxCombinationSets(plan) : maxDistinctSets(paper.mcqCount, paper.descriptiveCount), [plan, paper.mcqCount, paper.descriptiveCount]);
+  const multiPerSet = multi ? multi.mcqPerSet + multi.descriptivePerSet : 0;
+  const multiError = !multi ? undefined
+    : !Number.isInteger(multi.maxSimilarity) || multi.maxSimilarity < 0 || multi.maxSimilarity > 100 ? "Enter a whole similarity percentage from 0 to 100."
+      : multiPerSet === 0 ? "Each set needs at least one question."
+        : multi.mcqPerSet > paper.mcqCount || multi.descriptivePerSet > paper.descriptiveCount
+          ? `Questions per set cannot exceed the pool (${paper.mcqCount} MCQs, ${paper.descriptiveCount} descriptive).` : undefined;
+  const setsError = multiError ?? (!Number.isInteger(sets) || sets < 1 ? `Enter a whole number from 1 to ${Math.max(1, setLimit)}.`
+    : sets > setLimit ? plan
+      ? `${setLimit ? `At most ${setLimit} set${setLimit === 1 ? "" : "s"}. ` : ""}${combinationLimitExplanation(plan, setLimit)}`
+      : `At most ${setLimit} set${setLimit === 1 ? "" : "s"}. ${setLimitExplanation(paper.mcqCount, paper.descriptiveCount)}` : undefined);
   const template = templates.find((t) => t.id === tpl);
   const templateLanguage = labelLanguageOptions.find((o) => o.value === (template?.settings.labelLanguage ?? "en"))?.label ?? "English";
   const templateBreak: QuestionBreak = template?.settings.questionBreak ?? "keep";
@@ -518,6 +551,7 @@ function DetailsDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () 
         templateId: tpl,
         pageSize,
         sets,
+        ...(multi ? { multiSet: multi } : {}),
         shuffleQuestions: sets > 1 && shuffleQuestions,
         shuffleOptions: sets > 1 && shuffleOptions,
         negativeMarkMode: negMode,
@@ -569,14 +603,27 @@ function DetailsDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () 
       <TextField label="Footer text (optional)" maxLength={maxPaperFooterLength} value={d.footerText ?? ""}
         onChange={(v) => setD({ ...d, footerText: v })} hint="Leave blank to use the template’s footer text. Text appears over the footer image when one is present." />
       <h3>Sets and shuffling</h3>
+      {multi ? (
+        <div className="grid cols-3 align-start">
+          <TextField label="MCQs per set" type="number" min={0} max={paper.mcqCount} value={String(multi.mcqPerSet)}
+            onChange={(v) => setMulti({ ...multi, mcqPerSet: Math.max(0, Math.floor(Number(v) || 0)) })} />
+          <TextField label="Descriptive questions per set" type="number" min={0} max={paper.descriptiveCount} value={String(multi.descriptivePerSet)}
+            onChange={(v) => setMulti({ ...multi, descriptivePerSet: Math.max(0, Math.floor(Number(v) || 0)) })} />
+          <TextField label="Maximum similarity (%)" type="number" min={0} max={100} value={String(multi.maxSimilarity)}
+            onChange={(v) => setMulti({ ...multi, maxSimilarity: v === "" ? 0 : Math.floor(Number(v)) })}
+            hint={multiPerSet > 0 && !multiError ? `Any two sets share at most ${allowedCommon(multiPerSet, multi.maxSimilarity)} of ${multiPerSet} questions.` : undefined} />
+          <Check label="Print the set number out of the total" checked={multi.printSetSerial} onChange={(v) => setMulti({ ...multi, printSetSerial: v })} />
+          <Check label="Print the similarity limit" checked={multi.printSimilarity} onChange={(v) => setMulti({ ...multi, printSimilarity: v })} />
+        </div>
+      ) : null}
       <div className="grid cols-2 align-start">
         <TextField label="Number of sets" type="number" min={1} max={setLimit} value={sets ? String(sets) : ""}
           onChange={(v) => setSets(v === "" ? 0 : Math.floor(Number(v)))} error={setsError}
-          hint={setsError ? undefined : `${sets <= 1 ? "Set A" : `Sets A to ${setCode(sets - 1)}`}. Up to ${setLimit} for ${paper.mcqCount} MCQ and ${paper.descriptiveCount} descriptive questions.`} />
+          hint={setsError ? undefined : `${sets <= 1 ? "Set A" : `Sets A to ${setCode(sets - 1)}`}. Up to ${setLimit} for ${paper.mcqCount} MCQ and ${paper.descriptiveCount} descriptive questions${multi ? " in the pool" : ""}.`} />
         <div className="check-group">
           {sets > 1 ? (
             <>
-              <Check label="Shuffle question order across sets" checked={shuffleQuestions} onChange={setShuffleQuestions} />
+              <Check label={multi ? "Shuffle question order within each set" : "Shuffle question order across sets"} checked={shuffleQuestions} onChange={setShuffleQuestions} />
               <Check label="Shuffle answer options across sets" checked={shuffleOptions} onChange={setShuffleOptions} />
             </>
           ) : <p className="small muted">Increase sets above 1 to shuffle questions or options across sets.</p>}

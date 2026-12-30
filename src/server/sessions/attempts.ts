@@ -17,7 +17,7 @@ const encoder = new TextEncoder();
 const labels = "ABCDEF";
 
 async function roomByCode(c: Context): Promise<Row> {
-  const row = await c.db.one(`SELECT r.*, p.total_marks, p.mcq_count, p.descriptive_count FROM rooms r JOIN papers p ON p.id = r.paper_id
+  const row = await c.db.one(`SELECT r.*, p.total_marks, p.mcq_count, p.descriptive_count, p.config_json FROM rooms r JOIN papers p ON p.id = r.paper_id
     WHERE r.code = ? AND r.deleted_at IS NULL`, c.param("code").trim().toUpperCase());
   if (!row) throw notFound("Session");
   return applyDue(c, row);
@@ -31,11 +31,12 @@ export async function joinInfo(c: Context) {
     "SELECT id, status FROM attempts WHERE room_id = ? AND user_id = ? AND deleted_at IS NULL", roomId, c.actor.userId,
   ) : [];
   const active = attempts.findLast((attempt) => str(attempt, "status") === "in_progress");
+  const totals = await setTotals(c, room);
   return {
     code: str(room, "code"), title: str(room, "title"), status: str(room, "status"),
     opensAt: nStr(room, "opens_at"), closesAt: nStr(room, "closes_at"), durationMinutes: nNum(room, "duration_minutes"),
-    accessMode: str(room, "access_mode"), questionCount: num(room, "mcq_count") + num(room, "descriptive_count"),
-    totalMarks: num(room, "total_marks"), negativeMark: useQuestionDeductions ? 0 : num(room, "negative_mark"),
+    accessMode: str(room, "access_mode"), questionCount: totals.questionCount,
+    totalMarks: totals.totalMarks, negativeMark: useQuestionDeductions ? 0 : num(room, "negative_mark"),
     hasQuestionDeductions, serverTime: nowISO(c), existingAttemptId: active ? str(active, "id") : undefined,
     attemptsUsed: attempts.length, maxAttempts: num(room, "max_attempts"), turnstileSiteKey: c.env.TURNSTILE_SITE_KEY || undefined,
   };
@@ -68,6 +69,25 @@ interface SetOrder {
   mcq?: string[];
   descriptive?: string[];
   options?: Record<string, number[]>;
+  /** Multiple-set papers: the marks of this set, whose questions differ from other sets. */
+  totalMarks?: number;
+}
+
+/**
+ * Questions and marks shown before joining. A multiple-set paper prints only some of its pool in each set, so
+ * these come from the session's set (set A when sets are random) instead of the whole paper.
+ */
+async function setTotals(c: Context, room: Row): Promise<{ questionCount: number; totalMarks: number }> {
+  const whole = { questionCount: num(room, "mcq_count") + num(room, "descriptive_count"), totalMarks: num(room, "total_marks") };
+  const multiSet = json<{ multiSet?: { mcqPerSet: number; descriptivePerSet: number } }>(room, "config_json", {})?.multiSet;
+  if (!multiSet) return whole;
+  const set = await c.db.one("SELECT order_json FROM paper_sets WHERE paper_id = ? AND set_code = ?",
+    str(room, "paper_id"), str(room, "set_mode") === "random" ? "A" : str(room, "set_code") || "A");
+  const order = set ? json<SetOrder>(set, "order_json", {}) ?? {} : {};
+  return {
+    questionCount: multiSet.mcqPerSet + multiSet.descriptivePerSet,
+    totalMarks: order.totalMarks ?? whole.totalMarks,
+  };
 }
 
 async function makeLayout(c: Context, room: Row) {
@@ -89,7 +109,7 @@ async function makeLayout(c: Context, room: Row) {
     return { id, section: "mcq", opts: opts.length ? opts : undefined };
   });
   items.push(...descriptive.map((id) => ({ id, section: "descriptive", opts: undefined })));
-  return { setCode, layout: JSON.stringify({ items: items.length ? items : null }) };
+  return { setCode, layout: JSON.stringify({ items: items.length ? items : null }), maxScore: order.totalMarks ?? num(room, "total_marks") };
 }
 
 export async function join(c: Context) {
@@ -132,7 +152,7 @@ export async function join(c: Context) {
         keyHash = await sha256(resumeKey);
       }
     }
-    const { setCode, layout } = await makeLayout(c, room);
+    const { setCode, layout, maxScore } = await makeLayout(c, room);
     const now = c.now(), expires = readTime(nStr(room, "closes_at")), attemptId = id();
     const deadline = attemptDeadline(+now, nNum(room, "duration_minutes"), expires);
     const ts = now.toISOString();
@@ -143,7 +163,7 @@ export async function join(c: Context) {
       WHERE r.id = ? AND r.version = ? AND r.status = 'open' AND r.deleted_at IS NULL AND (r.closes_at IS NULL OR r.closes_at > ?)
         AND (? IS NULL OR (SELECT COUNT(*) FROM attempts WHERE room_id = r.id AND user_id = ? AND deleted_at IS NULL) = ?)
         AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM attempts WHERE room_id = r.id AND user_id = ? AND status = 'in_progress' AND deleted_at IS NULL))`,
-    attemptId, userId, guestName, guestRoll, keyHash, attemptsUsed + 1, setCode, layout, ts, timeISO(deadline), num(room, "total_marks"), ts, ts,
+    attemptId, userId, guestName, guestRoll, keyHash, attemptsUsed + 1, setCode, layout, ts, timeISO(deadline), maxScore, ts, ts,
     roomId, num(room, "version"), ts, userId, userId, attemptsUsed, userId, userId);
     if (inserted) return userId ? { attemptId, resumed: false } : guestResult(c, attemptId, roomId, deadline, false, resumeKey);
     room = await roomByCode(c);

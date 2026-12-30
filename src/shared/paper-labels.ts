@@ -5,7 +5,7 @@
 export const labelKeys = [
   "generalInstructions", "class", "subject", "date", "time", "minutes", "maximumMarks", "marks", "set",
   "mcqSection", "descriptiveSection", "answerKey", "answer", "explanation", "note", "multipleCorrect", "ifWrong",
-  "negativeMarking", "page", "examinerUse", "question", "maximum", "awarded", "total",
+  "negativeMarking", "page", "examinerUse", "question", "maximum", "awarded", "total", "setSerial", "similarity",
 ] as const;
 export type LabelKey = typeof labelKeys[number];
 export type PaperLabels = Record<LabelKey, string>;
@@ -36,6 +36,8 @@ export const labelDescriptions: Record<LabelKey, string> = {
   maximum: "Examiner box: Maximum",
   awarded: "Examiner box: Awarded",
   total: "Examiner box: Total",
+  setSerial: "Multiple-set papers: set number ({number} of {total})",
+  similarity: "Multiple-set papers: similarity limit ({limit} = limit, {percent} = this set)",
 };
 
 export const labelLanguageOptions = [
@@ -73,6 +75,8 @@ const english: PaperLabels = {
   maximum: "Maximum",
   awarded: "Awarded",
   total: "Total",
+  setSerial: "Set no. {number} of {total}",
+  similarity: "Max. similarity between sets: {limit}%",
 };
 
 const kannada: PaperLabels = {
@@ -100,6 +104,8 @@ const kannada: PaperLabels = {
   maximum: "ಗರಿಷ್ಠ",
   awarded: "ನೀಡಿದ ಅಂಕ",
   total: "ಒಟ್ಟು",
+  setSerial: "ಸೆಟ್ ಸಂಖ್ಯೆ {number} / {total}",
+  similarity: "ಸೆಟ್‌ಗಳ ನಡುವಿನ ಗರಿಷ್ಠ ಹೋಲಿಕೆ: {limit}%",
 };
 
 const hindi: PaperLabels = {
@@ -127,6 +133,8 @@ const hindi: PaperLabels = {
   maximum: "अधिकतम",
   awarded: "प्राप्त अंक",
   total: "कुल",
+  setSerial: "सेट संख्या {number} / {total}",
+  similarity: "सेटों के बीच अधिकतम समानता: {limit}%",
 };
 
 export const builtinLabels: Record<LabelLanguage, PaperLabels> = { en: english, kn: kannada, hi: hindi };

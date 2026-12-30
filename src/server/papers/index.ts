@@ -7,7 +7,7 @@ import { getQuestion, questionsByIds, updateQuestion, validateQuestionInput, typ
 import { sharedWhere, staffAccess, type StaffAccess } from "../sharing.ts";
 import {
   answerLayoutSchema, answerLinesSchema, classificationMatch, compare, detailsSchema, distribute, flag, generateSchema, groupTypes, identity,
-  insufficientQuestions, int, isMCQ, levels, newSeed, normaliseGenerate, paperCandidates, PaperRandom, pageSizeSchema,
+  insufficientQuestions, int, isMCQ, levels, multiSetSchema, newSeed, normaliseGenerate, paperCandidates, PaperRandom, pageSizeSchema,
   round2, sectionOf, selectWithInclusion, text, texts, type GenerateInput, type PaperDetails, type Section,
 } from "./generator.ts";
 import { isAdmin, loadTemplate, personalTemplateId, registerTemplates, templateFromRow } from "./templates.ts";
@@ -15,7 +15,10 @@ import { paperBranding } from "../../shared/paper-branding.ts";
 import { formatOptionLabel, lineSpacingFactor, marginPoints } from "../../shared/paper-design.ts";
 import { answerFooterReserve, answerLayoutFrom, fillAnswerLines, isPageSize, type AnswerLayout } from "../../shared/paper-layout.ts";
 import { fillLabel, isLabelLanguage, resolveCandidateField, resolveInstructionText, resolveLabels, sectionLetter } from "../../shared/paper-labels.ts";
-import { compareSetCodes, maxDistinctSets, maxPaperSets, nthPermutation, setCode, setLimitExplanation } from "../../shared/paper-sets.ts";
+import { compareSetCodes, maxDistinctSets, nthPermutation, setCode, setIndex, setLimitExplanation } from "../../shared/paper-sets.ts";
+import {
+  combinationLimitExplanation, maxMultiSets, planCombinations, setSimilarities, type CombinationPlan, type MultiSetConfig,
+} from "../../shared/paper-combinations.ts";
 
 type Option = { text: string; correct: boolean };
 export interface PaperItem {
@@ -75,7 +78,11 @@ export interface PaperView extends StaffAccess {
   exportCount: number;
 }
 
-type SetOrder = { mcq: string[]; descriptive: string[]; options: Record<string, number[]> };
+type SetOrder = {
+  mcq: string[]; descriptive: string[]; options: Record<string, number[]>;
+  /** Multiple-set papers only: most questions (in percent) this set shares with any other set, and its marks. */
+  similarity?: number; totalMarks?: number;
+};
 type SetEntry = { setCode: string; order: SetOrder };
 interface PaperVersionSnapshot {
   title: string;
@@ -233,7 +240,63 @@ export function setOrders(seed: number, salt: number, sets: number, shuffle: boo
   return orders;
 }
 
+function optionOrders(order: SetOrder, mcq: PaperItem[], shuffle: boolean, rng: PaperRandom) {
+  for (const item of mcq) {
+    const options = identity(item.options?.length ?? 0);
+    order.options[item.id] = shuffle ? rng.shuffle(options) : options;
+  }
+}
+
+function combinationPlan(multiSet: MultiSetConfig, items: Pick<PaperItem, "section">[]): CombinationPlan {
+  return {
+    mcqPool: items.filter((item) => item.section === "mcq").length,
+    descriptivePool: items.filter((item) => item.section === "descriptive").length,
+    mcqPerSet: multiSet.mcqPerSet, descriptivePerSet: multiSet.descriptivePerSet, maxSimilarity: multiSet.maxSimilarity,
+  };
+}
+
+/**
+ * Multiple-set papers: the paper's items are a pool, and each set prints its own combination of them. No two sets
+ * share more than the similarity limit, whatever the question numbers. Refuses (never relaxes the limit) when the
+ * requested number of sets cannot be built.
+ */
+function buildCombinationEntries(seed: number, salt: number, config: Partial<GenerateInput>, multiSet: MultiSetConfig, items: PaperItem[]): SetEntry[] {
+  const { sets = 1, shuffleQuestions = true, shuffleOptions = false } = config;
+  const mcq = items.filter((item) => item.section === "mcq");
+  const desc = items.filter((item) => item.section === "descriptive");
+  const plan = combinationPlan(multiSet, items);
+  const combinations = planCombinations(plan, sets);
+  if (combinations.length < sets) {
+    const most = combinations.length;
+    throw invalid("sets", `${most ? `At most ${most} set${most === 1 ? "" : "s"} can be generated. ` : ""}${combinationLimitExplanation(plan, most)}`
+      + " Add questions to the pool, use fewer questions per set, allow more similarity, or reduce the number of sets.");
+  }
+  const similarities = setSimilarities(combinations);
+  // Relabelling pool positions randomly keeps every overlap the same but varies which questions go together.
+  const relabel = new PaperRandom(BigInt(seed) + BigInt(salt) * 104729n);
+  const mcqSlots = relabel.shuffle(identity(mcq.length));
+  const descSlots = relabel.shuffle(identity(desc.length));
+  return combinations.map((combination, index) => {
+    const order = emptySet();
+    const rng = new PaperRandom(BigInt(seed) + BigInt(index * 7919 + salt));
+    const pick = (slots: number[], pool: PaperItem[], positions: number[]) => {
+      const chosen = positions.map((i) => slots[i]!).sort((a, b) => a - b).map((i) => pool[i]!);
+      // Set A keeps the paper order; other sets get their own order when questions are shuffled.
+      return index && shuffleQuestions ? rng.shuffle(chosen) : chosen;
+    };
+    const setMcq = pick(mcqSlots, mcq, combination.mcq);
+    const setDesc = pick(descSlots, desc, combination.descriptive);
+    order.mcq = setMcq.map((item) => item.id);
+    order.descriptive = setDesc.map((item) => item.id);
+    optionOrders(order, setMcq, index > 0 && shuffleOptions, new PaperRandom(BigInt(seed) + BigInt(index * 7919 + salt) + 1n));
+    order.similarity = similarities[index];
+    order.totalMarks = round2([...setMcq, ...setDesc].reduce((sum, item) => sum + item.marks, 0));
+    return { setCode: setCode(index), order };
+  });
+}
+
 function buildSetEntries(seed: number, salt: number, config: Partial<GenerateInput> | undefined, items: PaperItem[]): SetEntry[] {
+  if (config?.multiSet) return buildCombinationEntries(seed, salt, config, config.multiSet, items);
   const { sets = 1, shuffleQuestions = true, shuffleOptions = false } = config ?? {};
   const mcq = items.filter((item) => item.section === "mcq");
   const desc = items.filter((item) => item.section === "descriptive");
@@ -351,15 +414,16 @@ async function generatePaper(c: Context, input: GenerateInput) {
   });
   if (!items.length) throw invalid("mcqCount", "The paper needs at least one question");
   const [, mcqTotal, descTotal] = totals(items);
-  if (config.sets > maxDistinctSets(mcqTotal, descTotal)) {
+  if (!config.multiSet && config.sets > maxDistinctSets(mcqTotal, descTotal)) {
     throw invalid("sets", `Too many sets: ${setLimitExplanation(mcqTotal, descTotal)} Reduce the number of sets or add questions.`);
   }
+  // Built before the paper ID is taken: a multiple-set paper whose sets cannot be built is refused here.
+  const setEntries = buildSetEntries(config.seed, 1, config, items);
   const key = id();
   const publicId = await nextPublicId(c);
   const now = time(c);
   const [total, mcq, descriptive] = totals(items);
   const paperTitle = config.details.title || config.details.examName || publicId;
-  const setEntries = buildSetEntries(config.seed, 1, config, items);
   const negOverride = config.negativeMarkMode === "percentage" ? undefined : config.negativeMarkOverride;
   await c.db.batch(stmt(`INSERT INTO papers(id, public_id, title, details_json, template_id, selection_mode, config_json, seed, status,
     total_marks, mcq_count, descriptive_count, generation_notes, created_at, created_by, updated_at, updated_by, negative_mark_override)
@@ -763,7 +827,7 @@ async function copyPaper(c: Context, key: string, revise: boolean) {
 }
 
 async function updateDetails(c: Context, paperId: string, input: z.output<typeof detailsInput>) {
-  const { details, templateId: template, answerLines: lines, answerLayout, pageSize, sets, shuffleQuestions, shuffleOptions, negativeMarkMode, negativeMarkOverride } = input;
+  const { details, templateId: template, answerLines: lines, answerLayout, pageSize, sets, multiSet, reshuffle, shuffleQuestions, shuffleOptions, negativeMarkMode, negativeMarkOverride } = input;
   const answerLines = answerLayout ? (answerLayout.lines ? answerLayout.linesPerQuestion : 0) : lines;
   const { paper, items } = await editablePaper(c, paperId);
   const initialSnapshot = await ensureInitialVersion(c, paper, items);
@@ -783,7 +847,21 @@ async function updateDetails(c: Context, paperId: string, input: z.output<typeof
   }
 
   let setsChanged = false;
-  if (sets !== undefined) {
+  if (multiSet || reshuffle) {
+    if (!nextConfig.multiSet) throw invalid("multiSet", "Only papers created with multiple-set generation have question combinations to change");
+    if (multiSet) {
+      const { mcqPerSet, descriptivePerSet, maxSimilarity } = nextConfig.multiSet;
+      if (mcqPerSet !== multiSet.mcqPerSet || descriptivePerSet !== multiSet.descriptivePerSet || maxSimilarity !== multiSet.maxSimilarity) setsChanged = true;
+      if (multiSet.mcqPerSet + multiSet.descriptivePerSet === 0) throw invalid("multiSet.mcqPerSet", "Each set needs at least one question");
+      nextConfig.multiSet = multiSet;
+    }
+    if (reshuffle) setsChanged = true;
+  }
+  if (sets !== undefined && nextConfig.multiSet) {
+    // The combinations themselves are checked when the sets are rebuilt below.
+    if (nextConfig.sets !== sets) setsChanged = true;
+    nextConfig.sets = sets;
+  } else if (sets !== undefined) {
     const [, mcqTotal, descTotal] = totals(items);
     const limit = maxDistinctSets(mcqTotal, descTotal);
     if (sets < 1 || sets > limit) {
@@ -884,11 +962,11 @@ async function updateDetails(c: Context, paperId: string, input: z.output<typeof
     ...layout,
     ...itemNegUpdates,
     ...(setsChanged ? setStatementsFromEntries(c, paperId, setEntries, true) : []),
-    insertVersionSnapshot(c, paperId, nextVersion, setsChanged ? "Updated paper details and sets" : "Updated paper details and parameters", {
+    insertVersionSnapshot(c, paperId, nextVersion, reshuffle ? "Reshuffled question combinations" : setsChanged ? "Updated paper details and sets" : "Updated paper details and parameters", {
       title, details, templateId, config: nextConfig, negativeMarkOverride: nextNegOverride,
       items, sets: setEntries, totalMarks, mcqCount, descriptiveCount,
     }),
-    c.audit("papers.edit", "paper", paperId, paper.details, { ...details, answerLines, answerLayout, pageSize, sets, shuffleQuestions, shuffleOptions, negativeMarkMode, negativeMarkOverride }),
+    c.audit("papers.edit", "paper", paperId, paper.details, { ...details, answerLines, answerLayout, pageSize, sets, multiSet, reshuffle, shuffleQuestions, shuffleOptions, negativeMarkMode, negativeMarkOverride }),
   );
   if (!updated) throw conflict("This paper changed while you were editing it. Reload and try again.");
   return getPaper(c, paperId);
@@ -920,6 +998,16 @@ async function buildRenderModel(
   const paperLanguage = isLabelLanguage(paper.details.labelLanguage) ? paper.details.labelLanguage : settings.labelLanguage;
   const labels = resolveLabels(settings, paperLanguage);
   const showSetNumber = paper.details.showSetNumber ?? settings.display.set === true;
+  // Multiple-set papers: each set has its own questions, so its own total, and may print set-related lines.
+  const multiSet = paper.config?.multiSet;
+  const setInfo: string[] = [];
+  if (multiSet?.printSetSerial) setInfo.push(fillLabel(labels.setSerial, { number: setIndex(setCode) + 1, total: paper.config?.sets ?? 1 }));
+  if (multiSet?.printSimilarity) {
+    setInfo.push(fillLabel(labels.similarity, { limit: multiSet.maxSimilarity, percent: order.similarity ?? multiSet.maxSimilarity }));
+  }
+  const setTotalMarks = multiSet
+    ? round2([...order.mcq ?? [], ...order.descriptive ?? []].reduce((sum, key) => sum + (items.get(key)?.marks ?? 0), 0))
+    : paper.totalMarks;
   const resolvedGeneralInstructions = resolveInstructionText(settings.instructions, "general", paperLanguage);
   const resolvedMcqInstructions = paper.details.mcqInstructions !== undefined
     ? paper.details.mcqInstructions.trim()
@@ -1004,9 +1092,10 @@ async function buildRenderModel(
     },
     paper: {
       title: paper.details.title, exam: paper.details.examName, class: paper.details.className, subject: paper.details.subject,
-      date: paper.details.date, durationMinutes: paper.details.durationMinutes, totalMarks: paper.totalMarks,
+      date: paper.details.date, durationMinutes: paper.details.durationMinutes, totalMarks: setTotalMarks,
       instructions: paper.details.instructions,
     },
+    ...(setInfo.length ? { setInfo } : {}),
     sections: [
       ...section("mcq", fillLabel(labels.mcqSection, { letter: sectionLetter(0, "mcqSection", settings, paperLanguage) }),
         resolvedMcqInstructions, order.mcq ?? []),
@@ -1138,7 +1227,11 @@ async function recordExport(c: Context, paperId: string, input: z.output<typeof 
 const detailsInput = z.object({
   details: detailsSchema, templateId: text, answerLines: answerLinesSchema.optional(),
   answerLayout: answerLayoutSchema.optional(), pageSize: z.union([pageSizeSchema, z.literal("")]).optional(),
-  sets: z.number().int().min(1).max(maxPaperSets).optional(),
+  // Ordinary papers are further limited to maxPaperSets by the order count; only multiple-set papers go higher.
+  sets: z.number().int().min(1).max(maxMultiSets).optional(),
+  multiSet: multiSetSchema.optional(),
+  /** Multiple-set papers: draw new question combinations for every set. */
+  reshuffle: z.boolean().optional(),
   shuffleQuestions: z.boolean().optional(),
   shuffleOptions: z.boolean().optional(),
   negativeMarkMode: z.enum(["off", "absolute", "percentage", "question"]).optional(),

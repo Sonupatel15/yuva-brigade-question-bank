@@ -28,7 +28,11 @@ export function PaperLibrary(): JSX.Element {
   };
   return (
     <>
-      <PageHead title="Question papers" actions={<Link className="btn primary" to="/papers/new"><Icon name="plus" size={18} /> New paper</Link>} />
+      <PageHead title="Question papers" actions={<>
+        <Link className="btn primary" to="/papers/new"><Icon name="plus" size={18} /> New paper</Link>
+        <Link className="btn icon" to="/papers/new-sets" title="Multiple sets: different question combinations per set, with a similarity limit"
+          aria-label="New paper with multiple sets (different question combinations)"><Icon name="layers" size={18} /></Link>
+      </>} />
       <div className="filters">
         <Field label="Search ID or title" htmlFor="pq"><input id="pq" type="search" value={f.q} placeholder="QP-2026-000123" onChange={(e) => setF({ ...f, q: e.target.value })} /></Field>
         <Field label="Status" htmlFor="ps">

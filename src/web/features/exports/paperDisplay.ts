@@ -5,7 +5,7 @@ import { fmtMarks } from "../../lib/format";
 import type { RenderModel } from "../../lib/types";
 
 /** Everything the preview, PDF and DOCX renderers print around the questions, worked out once. */
-export function paperDisplay({ paper: p, template: t, setCode, publicId, kind, sections }: RenderModel) {
+export function paperDisplay({ paper: p, template: t, setCode, publicId, kind, sections, setInfo }: RenderModel) {
   const d = t.display ?? {};
   const design = normaliseDesign(t.design);
   const labels: PaperLabels = { ...resolveLabels({}), ...t.labels };
@@ -27,6 +27,7 @@ export function paperDisplay({ paper: p, template: t, setCode, publicId, kind, s
       [displayEnabled(d, "time") && p.durationMinutes > 0 && `${labels.time}: ${p.durationMinutes} ${labels.minutes}`,
         displayEnabled(d, "maximumMarks") && `${labels.maximumMarks}: ${fmtMarks(p.totalMarks)}`,
         showSet && `${labels.set} ${setCode}`],
+      setInfo ?? [],
     ].map((row) => row.filter((entry): entry is string => typeof entry === "string" && entry !== "")).filter((row) => row.length > 0),
     instructions: kind === "question_paper" && displayEnabled(d, "generalInstructions")
       ? [t.instructions, p.instructions].map((line) => line.trim()).filter(Boolean).join("\n") : "",

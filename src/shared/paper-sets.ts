@@ -18,6 +18,13 @@ export function setCode(index: number): string {
   return code;
 }
 
+/** Zero-based index of a set code: A -> 0, Z -> 25, AA -> 26 (inverse of {@link setCode}). */
+export function setIndex(code: string): number {
+  let n = 0;
+  for (const char of code) n = n * 26 + (char.charCodeAt(0) - 64);
+  return n - 1;
+}
+
 export function setCodes(count: number): string[] {
   return Array.from({ length: Math.max(0, count) }, (_, i) => setCode(i));
 }

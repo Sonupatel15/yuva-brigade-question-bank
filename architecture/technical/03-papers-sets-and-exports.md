@@ -10,7 +10,8 @@ This page follows a question paper from the wizard to the downloaded files, and 
 |---|---|
 | `mode` | `random` (pick by count and filters) or `manual` (pinned questions only). |
 | `mcqCount`, `descCount`, filters, `include` | How many questions of each kind and where they come from. |
-| `sets` | **1 to 100** (`maxPaperSets` in `src/shared/paper-sets.ts`). Further limited by the number of questions, see below. |
+| `sets` | **1 to 100** (`maxPaperSets` in `src/shared/paper-sets.ts`). Further limited by the number of questions, see below. Multiple-set papers allow up to 500 (section 10). |
+| `multiSet` | Optional: turns on multiple-set generation (section 10). |
 | `shuffleQuestions`, `shuffleOptions` | Whether sets B, C, … change question order and option order. Set A always keeps the original order. |
 | `templateId` | Template whose settings are used when rendering. |
 | `details` | Printed details: title, class, subject, date, duration, instructions, `pageSize`, `questionOrder`, `answerLayout`, and the new `labelLanguage`, `questionBreak`, `showSetNumber`. Empty values fall back to the template. |
@@ -160,7 +161,55 @@ The ZIP dialog lets you choose **PDF**, **DOCX** or **both** and shows the folde
 | `POST /api/v1/papers/:id/exports` | Record a download. |
 | `/api/v1/templates…` | Template CRUD (`registerTemplates` in `templates.ts`). |
 
-## 10. Tests that cover this
+## 10. Multiple sets with controlled similarity
 
+A second way to generate, alongside the standard one. Open it with the layers icon next to **New paper** (`/papers/new-sets`). It is the same wizard (template, page size, language, marking, answer space, scope, manual or mixed picks, shuffling), with these differences:
+
+- The MCQ and descriptive counts (or the picked questions) form a **pool**, stored as the paper's items.
+- **Questions per set** (MCQ and descriptive) and **maximum similarity** (0–100%) are set in *Composition → Multiple sets*. Up to **500** sets (`maxMultiSets`).
+- Each set's `order_json` lists only its own questions, plus `similarity` (largest share it has with any other set, in percent) and `totalMarks`.
+
+The request body gains an optional `multiSet: { mcqPerSet, descriptivePerSet, maxSimilarity, printSetSerial, printSimilarity }`. Without it, generation works exactly as before (1 to 100 sets, every set has the same questions).
+
+**Similarity.** For *k* questions per set and limit *p*%, any two sets may share at most `allowedCommon(k, p) = min(k - 1, floor(k × p / 100))` questions. Shared means the same question in both sets **in any position**: question 1 in Set A and question 15 in Set B are the same question. At 100%, sets only need to differ by one question.
+
+**Feasibility.** `src/shared/paper-combinations.ts` runs in the browser and on the server:
+
+- `planCombinations(plan, n)` builds sets with a deterministic greedy planner (several fixed variants, first one that reaches *n* wins). It works on pool positions only, so the wizard and the server get the same answer. Asking for *n* sets gives the first *n* sets of a longer run, so any number up to the maximum shown in the wizard will generate.
+- `maxCombinationSets(plan)` is the number of sets the planner can build (up to 500). The wizard blocks *Next*/*Generate* above it, and the server rejects more with `422` on field `sets` (`combinationLimitExplanation`), before a paper ID is used. The limit is never raised automatically.
+- `combinationUpperBound(plan)` is a proven upper limit (Johnson bound, a counting bound on shared pairs, and the number of distinct combinations). No arrangement can exceed it. The planner's maximum may be lower for tight pools, because finding the true optimum is a hard combinatorial problem. Messages show both when they differ.
+
+Example: pool of 60 MCQs, 20 per set, 30% (at most 6 shared): the planner builds 7 sets, and no arrangement can give more than 21. With a pool of 100, it builds 189.
+
+**On the server** (`buildCombinationEntries` in `papers/index.ts`): positions from the planner are mapped to pool questions through a seeded random relabelling (overlaps stay the same). Set A keeps the paper order; with *Shuffle question order*, other sets get their own order. Option shuffling works as for standard sets. The same function runs:
+
+- after edits to the pool (add, remove, replace);
+- on duplicate and revision;
+- on `PATCH /papers/:id` with `multiSet` (change per-set counts, limit or print options);
+- on `PATCH /papers/:id` with `reshuffle: true` (new combinations, saved as version "Reshuffled question combinations").
+
+An edit that makes the sets impossible is refused with the same message.
+
+**Printing.** The render model's `paper.totalMarks` is the set's own total. Optional `setInfo` lines are added to the header metadata in the preview, PDF and DOCX:
+
+| Option | Label key | Default text (en) |
+|---|---|---|
+| `printSetSerial` | `setSerial` | Set no. {number} of {total} |
+| `printSimilarity` | `similarity` | Max. similarity between sets: {limit}% (`{percent}` gives this set's actual largest share) |
+
+The set code ("Set B") still uses `details.showSetNumber`. Both labels have Kannada and Hindi text and can be changed in the template like any other label.
+
+**Online sessions.** Before joining, a session shows the set's question count and marks. An attempt's `max_score` is its set's `totalMarks`.
+
+## 11. Tests that cover this
+
+- `src/server/papers/combinations.test.ts`: similarity limit on every pair, per-set counts, distinct sets, deterministic maximum, prefix property, and the upper bound checked against an exhaustive search on small pools.
+- `src/server/papers/multiset.test.ts` (HTTP and SQLite):
+  - 8 sets of 5 questions from a pool of 16, with at most 2 shared between any two sets;
+  - per-set marks and printed lines;
+  - refusal above the maximum;
+  - 150 sets allowed only in multiple-set mode;
+  - reshuffle and limit edits;
+  - session totals.
 - `src/server/papers/sets.test.ts`: set codes and ordering, factorial limit and wording, `setOrders` gives distinct orders, label resolution (custom text, per-label language, placeholders).
 - `src/server/papers/papers.test.ts`: 6 sets A–F with distinct orders from 3 MCQs; 7 sets rejected with the explanation; Kannada labels and section titles in the render model; set number off by default; `fillPage` gives more lines.

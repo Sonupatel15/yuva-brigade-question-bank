@@ -5,6 +5,7 @@
 import type { AnswerLayout, PageSize, PaperDisplay, QuestionBreak } from "../../shared/paper-layout";
 import type { LabelKey, LabelLanguage, PaperLabels } from "../../shared/paper-labels";
 import type { TemplateDesign } from "../../shared/paper-design";
+import type { MultiSetConfig } from "../../shared/paper-combinations";
 
 export type Inclusion = "must_include" | "preferred" | "optional";
 import type { ArtworkSettings, PaperWatermark } from "../../shared/paper-branding";
@@ -213,6 +214,8 @@ export interface Paper extends StaffAccess {
     shuffleOptions?: boolean;
     negativeMarkMode?: "absolute" | "percentage";
     negativeMarkOverride?: number;
+    /** Present on papers made with multiple-set generation: every set has its own combination of questions. */
+    multiSet?: MultiSetConfig;
   };
   negativeMarkOverride?: number;
   seed: number;
@@ -332,6 +335,8 @@ export interface RenderModel {
     questionBreak?: QuestionBreak;
   };
   paper: { title: string; exam: string; class: string; subject: string; date: string; durationMinutes: number; totalMarks: number; instructions: string };
+  /** Multiple-set papers: optional lines such as "Set no. 2 of 500", already in the paper language. */
+  setInfo?: string[];
   sections: Array<{ key: string; title: string; instructions: string; totalMarks: number; items: RenderItem[] }>;
 }
 
