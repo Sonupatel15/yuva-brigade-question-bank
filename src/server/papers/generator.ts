@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { isLabelLanguage } from "../../shared/paper-labels.ts";
 import { isQuestionBreak, maxAnswerLines, maxPaperFooterLength, pageSizeNames } from "../../shared/paper-layout.ts";
+import { maxMultiSets } from "../../shared/paper-combinations.ts";
 import { maxPaperSets } from "../../shared/paper-sets.ts";
 import { ApiError, num, str, type Context, type SqlValue } from "../core.ts";
 
@@ -23,6 +24,14 @@ export const inclusionSchema = z.object({
   percent: z.number().int().min(0).max(100).default(0),
 });
 export type InclusionConfig = z.output<typeof inclusionSchema>;
+/** Multiple-set generation: every set draws its own combination of questions from the paper's question pool. */
+export const multiSetSchema = z.object({
+  mcqPerSet: z.number().int().min(0).max(500),
+  descriptivePerSet: z.number().int().min(0).max(200),
+  maxSimilarity: z.number().int().min(0).max(100),
+  printSetSerial: z.boolean().default(false),
+  printSimilarity: z.boolean().default(false),
+});
 export const inclusionRank: Record<string, number> = { must_include: 0, preferred: 1, optional: 2 };
 
 const detailsObject = z.object({
@@ -65,6 +74,7 @@ export const generateSchema = z.object({
   answerLayout: answerLayoutSchema.optional(),
   pageSize: pageSizeSchema.optional(),
   inclusion: inclusionSchema.nullish().transform((v) => v ?? undefined),
+  multiSet: multiSetSchema.nullish().transform((v) => v ?? undefined),
   sets: int, shuffleQuestions: z.boolean().nullish().transform((v) => v ?? true),
   shuffleOptions: flag, order: text, templateId: text, details: detailsSchema, seed: int,
 });
@@ -101,7 +111,16 @@ export function normaliseGenerate(input: GenerateInput): GenerateInput {
   input.details.title = input.details.title.trim();
   input.details.examName = input.details.examName.trim();
   input.sets ||= 1;
-  if (input.sets < 1 || input.sets > maxPaperSets) add("sets", `1 to ${maxPaperSets} sets`);
+  const setLimit = input.multiSet ? maxMultiSets : maxPaperSets;
+  if (input.sets < 1 || input.sets > setLimit) add("sets", `1 to ${setLimit} sets`);
+  if (input.multiSet) {
+    const { mcqPerSet, descriptivePerSet } = input.multiSet;
+    if (mcqPerSet + descriptivePerSet === 0) add("multiSet.mcqPerSet", "Each set needs at least one question");
+    // In manual mode the pool is the picked questions; it is checked once they are loaded.
+    if (input.selectionMode !== "manual" && (mcqPerSet > input.mcqCount || descriptivePerSet > input.descriptiveCount)) {
+      add("multiSet.mcqPerSet", "Questions per set cannot exceed the questions in the pool");
+    }
+  }
   if (input.mcqCount < 0 || input.mcqCount > 500 || input.descriptiveCount < 0 || input.descriptiveCount > 200) {
     add("mcqCount", "Counts must be between 0 and 500");
   }

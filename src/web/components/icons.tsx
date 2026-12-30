@@ -14,6 +14,7 @@ const paths: Record<string, string> = {
   test: "M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3",
   trash: "M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14",
   plus: "M12 5v14M5 12h14",
+  layers: "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5M3 17l9 5 9-5",
   edit: "M4 20h4L19 9l-4-4L4 16zM14 6l4 4",
   eye: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   download: "M12 4v12m0 0l-4-4m4 4l4-4M4 20h16",

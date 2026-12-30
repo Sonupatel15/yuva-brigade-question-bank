@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { paperBranding } from "../../../shared/paper-branding";
 import { labelLanguageOptions, type LabelLanguage } from "../../../shared/paper-labels";
 import {
   defaultAnswerLayout, maxPaperFooterLength, pageSizeNames, pageSizes, questionBreakOptions, startingAnswerLines, type PageSize, type QuestionBreak,
 } from "../../../shared/paper-layout";
 import { maxDistinctSets, maxPaperSets, setCode, setLimitExplanation } from "../../../shared/paper-sets";
+import {
+  allowedCommon, combinationLimitExplanation, combinationUpperBound, defaultMaxSimilarity, maxCombinationSets, maxMultiSets, type CombinationPlan,
+} from "../../../shared/paper-combinations";
 import { Badge, Button, Check, Difficulty, Field, FormError, HelpTip, PageHead, Pagination, Segmented, SelectField, TextField, useUi } from "../../components/ui";
 import { ApiError, errorMessage, get, post } from "../../lib/api";
 import { useAuth } from "../../lib/auth";
@@ -63,6 +66,8 @@ interface Config {
   useInclusion: boolean;
   inclusionPercent: string;
   sets: number;
+  /** Multiple-set generation only: questions per set, similarity limit and what to print. */
+  multi: { mcqPerSet: number; descriptivePerSet: number; maxSimilarity: number; printSetSerial: boolean; printSimilarity: boolean };
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
   order: "difficulty" | "random" | "as_picked";
@@ -95,12 +100,16 @@ const initial: Config = {
   useInclusion: false,
   inclusionPercent: "30",
   sets: 1,
+  multi: { mcqPerSet: 20, descriptivePerSet: 0, maxSimilarity: defaultMaxSimilarity, printSetSerial: false, printSimilarity: false },
   shuffleQuestions: true,
   shuffleOptions: true,
   order: "difficulty",
   templateId: "",
   details: { title: "", examName: "", className: "", subject: "", date: "", durationMinutes: 60, instructions: "" },
 };
+
+/** Multiple-set generation starts with a pool three times the size of each set. */
+const initialMulti: Config = { ...initial, mcqCount: 60, sets: 10 };
 
 const STEPS = ["Details", "Composition", "Scope", "Selection", "Review"] as const;
 const setRange = (count: number): string => count <= 1 ? "Set A" : `Sets A to ${setCode(count - 1)}`;
@@ -114,14 +123,18 @@ function MultiPick({ label, items, value, onChange }: { label: string; items: Ar
   );
 }
 
-/** Five-step paper wizard: details, composition, scope, selection, review (Appendix C.3). */
-export function PaperWizard(): JSX.Element {
+/**
+ * Five-step paper wizard: details, composition, scope, selection, review (Appendix C.3).
+ * With `multiSet`, the questions chosen form a pool and every set gets its own combination of them, with a limit on
+ * how many questions any two sets may share. Everything else (template, marking, shuffling, scope) works the same.
+ */
+export function PaperWizard({ multiSet = false }: { multiSet?: boolean }): JSX.Element {
   const [shareAfterSave, setShareAfterSave] = useState(true);
   const { config: pub } = useAuth();
   const tax = useTaxonomy();
   const [step, setStep] = useState(0);
   const [quickReview, setQuickReview] = useState(false);
-  const [c, setC] = useState<Config>(initial);
+  const [c, setC] = useState<Config>(multiSet ? initialMulti : initial);
   const [templates, setTemplates] = useState<Template[]>([]);
   const [avail, setAvail] = useState<Availability | null>(null);
   const [pinned, setPinned] = useState<Map<string, Question>>(new Map());
@@ -195,9 +208,24 @@ export function PaperWizard(): JSX.Element {
   const plannedMCQ = c.selectionMode === "manual" ? pinnedMCQ.length : c.mcqCount;
   const plannedDesc = c.selectionMode === "manual" ? pinnedDesc.length : c.descriptiveCount;
   const countsKnown = c.selectionMode !== "manual" || pinned.size > 0;
-  const setLimit = countsKnown ? maxDistinctSets(plannedMCQ, plannedDesc) : maxPaperSets;
-  const setsError = !Number.isInteger(c.sets) || c.sets < 1 ? `Enter a whole number from 1 to ${setLimit}.`
-    : c.sets > setLimit ? `At most ${setLimit} set${setLimit === 1 ? "" : "s"}. ${setLimitExplanation(plannedMCQ, plannedDesc)}` : undefined;
+  // Multiple sets: the same planner as the server, so the limit shown here is exactly what generation accepts.
+  const plan: CombinationPlan = useDebounced(useMemo(() => ({
+    mcqPool: plannedMCQ, descriptivePool: plannedDesc, mcqPerSet: c.multi.mcqPerSet,
+    descriptivePerSet: c.multi.descriptivePerSet, maxSimilarity: c.multi.maxSimilarity,
+  }), [plannedMCQ, plannedDesc, c.multi.mcqPerSet, c.multi.descriptivePerSet, c.multi.maxSimilarity]), 300);
+  const combinationMax = useMemo(() => multiSet && countsKnown ? maxCombinationSets(plan) : maxMultiSets, [multiSet, countsKnown, plan]);
+  const perSet = c.multi.mcqPerSet + c.multi.descriptivePerSet;
+  const multiError = !multiSet ? undefined
+    : !Number.isInteger(c.multi.maxSimilarity) || c.multi.maxSimilarity < 0 || c.multi.maxSimilarity > 100 ? "Enter a whole similarity percentage from 0 to 100."
+      : perSet === 0 ? "Each set needs at least one question."
+        : countsKnown && (c.multi.mcqPerSet > plannedMCQ || c.multi.descriptivePerSet > plannedDesc)
+          ? `Questions per set cannot exceed the pool (${plannedMCQ} MCQs, ${plannedDesc} descriptive).` : undefined;
+  const setLimit = multiSet ? combinationMax : countsKnown ? maxDistinctSets(plannedMCQ, plannedDesc) : maxPaperSets;
+  const setsError = multiError ?? (!Number.isInteger(c.sets) || c.sets < 1 ? `Enter a whole number from 1 to ${Math.max(1, setLimit)}.`
+    : c.sets > setLimit ? multiSet
+      ? `${setLimit ? `At most ${setLimit} set${setLimit === 1 ? "" : "s"}. ` : ""}${combinationLimitExplanation(plan, setLimit)}`
+      : `At most ${setLimit} set${setLimit === 1 ? "" : "s"}. ${setLimitExplanation(plannedMCQ, plannedDesc)}` : undefined);
+  const setMultiField = (p: Partial<Config["multi"]>): void => setC((cur) => ({ ...cur, multi: { ...cur.multi, ...p } }));
   const mustAvailable = avail?.inclusion ? { mcq: avail.inclusion.mcq.must_include, descriptive: avail.inclusion.descriptive.must_include,
     preferredMcq: avail.inclusion.mcq.preferred, preferredDescriptive: avail.inclusion.descriptive.preferred } : undefined;
   const deductionSummary = !c.useNegativeMarking ? "Off (0 marks)"
@@ -245,6 +273,7 @@ export function PaperWizard(): JSX.Element {
     negativeMarkOverride: !c.useNegativeMarking ? 0 : c.negativeMarkMode === "question" ? null : deductionAmount,
     negativeMarkMode: c.useNegativeMarking && c.negativeMarkMode === "percentage" ? "percentage" : "absolute",
     sets: c.sets,
+    ...(multiSet ? { multiSet: c.multi } : {}),
     shuffleQuestions: c.sets > 1 && c.shuffleQuestions,
     shuffleOptions: c.sets > 1 && c.shuffleOptions,
     order: c.selectionMode === "manual" ? "as_picked" : c.order,
@@ -256,7 +285,7 @@ export function PaperWizard(): JSX.Element {
     setError(null);
     try {
       const p = await post<Paper>("/papers", payload());
-      toast(`Paper ${p.publicId} saved in the Question Papers library`);
+      toast(multiSet ? `Paper ${p.publicId} saved with ${p.sets.length} sets` : `Paper ${p.publicId} saved in the Question Papers library`);
       navigate(`/papers/${p.id}${shareAfterSave ? "?share=1" : ""}`);
     } catch (e) {
       setError(e);
@@ -312,7 +341,7 @@ export function PaperWizard(): JSX.Element {
             if (where === "bottom") window.scrollTo(0, 0);
           }}>Next</Button>
         ) : (
-          <Button variant="primary" busy={busy} disabled={!!markingError || !!lineError || !!inclusionError || !!setsError} onClick={() => void generate()}>Generate paper</Button>
+          <Button variant="primary" busy={busy} disabled={!!markingError || !!lineError || !!inclusionError || !!setsError} onClick={() => void generate()}>{multiSet ? `Generate ${c.sets} set${c.sets === 1 ? "" : "s"}` : "Generate paper"}</Button>
         )}
       </div>
     </div>
@@ -320,7 +349,14 @@ export function PaperWizard(): JSX.Element {
 
   return (
     <>
-      <PageHead crumbs={<><Link to="/papers">Question papers</Link> / New paper</>} title="Create a question paper" />
+      <PageHead crumbs={<><Link to="/papers">Question papers</Link> / {multiSet ? "New paper with multiple sets" : "New paper"}</>}
+        title={multiSet ? "Create multiple question paper sets" : "Create a question paper"} />
+      {multiSet ? (
+        <div className="alert info">
+          Each set gets its own combination of questions from a common pool, and no two sets share more than the similarity limit you choose.
+          A question counts as shared even when its number differs between sets. <Link to="/papers/new">Use the standard generator instead</Link>
+        </div>
+      ) : null}
       <nav className="steps" aria-label="Steps">
         {STEPS.map((s, i) => (
           <button key={s} type="button" aria-current={i === step ? "step" : undefined} className={i < step ? "done" : ""}
@@ -412,8 +448,11 @@ export function PaperWizard(): JSX.Element {
           {c.selectionMode !== "manual" ? (
             <>
               <div className="grid cols-2 align-start">
-                <TextField label="Number of MCQs" type="number" min={0} value={String(c.mcqCount)} onChange={(v) => set({ mcqCount: Math.max(0, Number(v) || 0) })} />
-                <TextField label="Number of descriptive questions" type="number" min={0} value={String(c.descriptiveCount)} onChange={(v) => set({ descriptiveCount: Math.max(0, Number(v) || 0) })} />
+                <TextField label={multiSet ? "MCQs in the question pool" : "Number of MCQs"} type="number" min={0} value={String(c.mcqCount)}
+                  onChange={(v) => set({ mcqCount: Math.max(0, Number(v) || 0) })}
+                  hint={multiSet ? "Sets draw their MCQs from this pool. A larger pool allows more sets and less similarity." : undefined} />
+                <TextField label={multiSet ? "Descriptive questions in the pool" : "Number of descriptive questions"} type="number" min={0} value={String(c.descriptiveCount)}
+                  onChange={(v) => set({ descriptiveCount: Math.max(0, Number(v) || 0) })} />
               </div>
               <div className="field">
                 <div className="row help-row">
@@ -444,6 +483,40 @@ export function PaperWizard(): JSX.Element {
               )}
             </>
           ) : null}
+          {multiSet ? <>
+            <div className="row help-row">
+              <h3>Multiple sets</h3>
+              <HelpTip topic="Multiple sets">Every set prints its own combination of questions from the pool. Similarity is the share of one set&apos;s questions that also appear in another set, in any position: question 1 in Set A and question 15 in Set B count as the same question. Before generating, the platform works out how many sets it can build within your limit and refuses more; it never raises the limit by itself.</HelpTip>
+            </div>
+            <div className="grid cols-2 align-start">
+              <TextField label="MCQs per set" type="number" min={0} max={plannedMCQ} value={String(c.multi.mcqPerSet)}
+                onChange={(v) => setMultiField({ mcqPerSet: Math.max(0, Math.floor(Number(v) || 0)) })} />
+              <TextField label="Descriptive questions per set" type="number" min={0} max={plannedDesc} value={String(c.multi.descriptivePerSet)}
+                onChange={(v) => setMultiField({ descriptivePerSet: Math.max(0, Math.floor(Number(v) || 0)) })} />
+              <TextField label="Maximum similarity between any two sets (%)" type="number" min={0} max={100} value={String(c.multi.maxSimilarity)}
+                onChange={(v) => setMultiField({ maxSimilarity: v === "" ? 0 : Math.floor(Number(v)) })}
+                hint={perSet > 0 && c.multi.maxSimilarity >= 0 && c.multi.maxSimilarity <= 100
+                  ? c.multi.maxSimilarity >= 100 ? `Sets only need to differ by at least one question.`
+                    : `Any two sets share at most ${allowedCommon(perSet, c.multi.maxSimilarity)} of their ${perSet} questions.`
+                  : undefined} />
+              <TextField label="Number of sets" type="number" min={1} max={Math.max(1, setLimit)} value={c.sets ? String(c.sets) : ""}
+                onChange={(v) => set({ sets: v === "" ? 0 : Math.floor(Number(v)) })} error={setsError}
+                hint={setsError ? undefined : countsKnown
+                  ? `${setRange(c.sets)}. Up to ${setLimit} set${setLimit === 1 ? "" : "s"} with this pool and limit${combinationUpperBound(plan) > setLimit ? ` (theoretical upper limit ${combinationUpperBound(plan)})` : ""}; at most ${maxMultiSets}.`
+                  : "Pick your questions first; the maximum depends on the pool."} />
+            </div>
+            <div className="check-group">
+              <span className="label">Print on each question paper and answer key</span>
+              <Check label="Set code (for example “Set B”)" checked={showSetNumber} onChange={(v) => setD({ showSetNumber: v })} />
+              <Check label="Set number out of the total (for example “Set no. 2 of 50”)" checked={c.multi.printSetSerial} onChange={(v) => setMultiField({ printSetSerial: v })} />
+              <Check label="Similarity limit (for example “Max. similarity between sets: 30%”)" checked={c.multi.printSimilarity} onChange={(v) => setMultiField({ printSimilarity: v })} />
+              {c.sets > 1 ? <>
+                <span className="label">Shuffling</span>
+                <Check label="Shuffle question order within each set" checked={c.shuffleQuestions} onChange={(v) => set({ shuffleQuestions: v })} />
+                <Check label="Shuffle answer options across sets" checked={c.shuffleOptions} onChange={(v) => set({ shuffleOptions: v })} />
+              </> : null}
+            </div>
+          </> : <>
           <div className="row help-row">
             <h3>Sets</h3>
             <HelpTip topic="Sets">Every set has the same questions and its own answer key. MCQs always come before descriptive questions; each set gets a different question order within those sections. The maximum is the number of different question orders (MCQs! x descriptive!), capped at {maxPaperSets}. Shuffled options do not count towards the maximum.</HelpTip>
@@ -464,6 +537,7 @@ export function PaperWizard(): JSX.Element {
               </> : null}
             </div>
           </div>
+          </>}
           <h3>Descriptive answer space</h3>
           <AnswerSpaceFields value={c.answerSpace} onChange={(answerSpace) => set({ answerSpace })} pageSize={effectivePageSize}
             fontSize={selectedTemplate?.settings.fontSize} design={selectedTemplate?.settings.design} hasFooterArtwork={hasFooterArtwork} />
@@ -601,11 +675,17 @@ export function PaperWizard(): JSX.Element {
           <dl className="kv kv-2col">
             <dt>Title</dt><dd>{c.details.title.trim() || "Not set"}</dd>
             <dt>Mode</dt><dd>{c.selectionMode}</dd>
-            <dt>Questions</dt>
+            <dt>{multiSet ? "Questions in the pool" : "Questions"}</dt>
             <dd>{c.selectionMode === "manual" ? `${pinnedMCQ.length} MCQ, ${pinnedDesc.length} descriptive` : `${c.mcqCount} MCQ, ${c.descriptiveCount} descriptive`}</dd>
             {c.selectionMode !== "manual" ? (<><dt>Difficulty</dt><dd>{c.difficultyMode === "level" ? `Level ${c.level} - ${difficultyLabel[c.level]}` : "Exact counts"}</dd></>) : null}
             {c.selectionMode === "mixed" ? (<><dt>Pinned</dt><dd>{pinned.size} question(s)</dd></>) : null}
-            <dt>Sets</dt><dd>{c.sets} ({setRange(c.sets)}){showSetNumber ? ", set number printed" : ", set number hidden"}</dd>
+            {multiSet ? <>
+              <dt>Question pool</dt><dd>{plannedMCQ} MCQ, {plannedDesc} descriptive</dd>
+              <dt>Each set</dt><dd>{c.multi.mcqPerSet} MCQ, {c.multi.descriptivePerSet} descriptive</dd>
+              <dt>Maximum similarity</dt><dd>{c.multi.maxSimilarity}% (at most {allowedCommon(perSet, c.multi.maxSimilarity)} of {perSet} questions shared by any two sets)</dd>
+              <dt>Printed</dt><dd>{[showSetNumber && "set code", c.multi.printSetSerial && "set number of total", c.multi.printSimilarity && "similarity limit"].filter(Boolean).join(", ") || "No set details"}</dd>
+            </> : null}
+            <dt>Sets</dt><dd>{c.sets} ({setRange(c.sets)}){multiSet ? "" : showSetNumber ? ", set number printed" : ", set number hidden"}</dd>
             {c.sets > 1 ? <><dt>Shuffle in later sets</dt><dd>{[c.shuffleQuestions && "Question order", c.shuffleOptions && "Answer options"].filter(Boolean).join(" and ") || "None"}</dd></> : null}
             <dt>Marks per question</dt><dd>{c.useMarksOverride ? `MCQ: ${mcqMarks || "original"}; descriptive: ${descMarks || "original"}` : "Use original marks"}</dd>
             <dt>Negative marking</dt><dd>{deductionSummary}</dd>
@@ -616,7 +696,10 @@ export function PaperWizard(): JSX.Element {
             <dt>Paper language</dt><dd>{labelLanguageOptions.find((o) => o.value === c.details.labelLanguage)?.label ?? `Template default (${templateLanguage})`}</dd>
             <dt>Page breaks</dt><dd>{questionBreakOptions[c.details.questionBreak ?? templateBreak]}</dd>
             {c.details.footerText?.trim() ? <><dt>Footer text</dt><dd>{c.details.footerText.trim()}</dd></> : null}
-            {totalMarksEstimate !== undefined ? (<><dt>Total marks</dt><dd>{fmtMarks(totalMarksEstimate)}</dd></>) : null}
+            {totalMarksEstimate !== undefined && !multiSet ? (<><dt>Total marks</dt><dd>{fmtMarks(totalMarksEstimate)}</dd></>) : null}
+            {multiSet && c.useMarksOverride && mcqMarks > 0 && (c.multi.descriptivePerSet === 0 || descMarks > 0) ? (
+              <><dt>Marks per set</dt><dd>{fmtMarks(c.multi.mcqPerSet * mcqMarks + c.multi.descriptivePerSet * descMarks)}</dd></>
+            ) : null}
           </dl>
           {shortfall ? (
             <div className="alert error" style={{ marginTop: 16 }}>
