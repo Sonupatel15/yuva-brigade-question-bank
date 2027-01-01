@@ -110,6 +110,16 @@ export interface AnswerLayout {
    * instead of stopping above it.
    */
   fillPage: boolean;
+  /**
+   * Start the descriptive section on a new page. Missing means the mode's default: per-sheet layouts start a
+   * new page, continuous layouts follow the MCQs. In per-sheet layout, false puts the first group of questions
+   * right after the MCQs with linesPerQuestion lines each; later groups start new sheets.
+   */
+  newPage?: boolean;
+}
+
+export function descriptiveStartsOnNewPage(layout: Pick<AnswerLayout, "perPage" | "newPage">): boolean {
+  return layout.newPage ?? layout.perPage > 0;
 }
 
 export const defaultAnswerLayout: AnswerLayout = { lines: true, perPage: defaultDescriptivePerPage, linesPerQuestion: startingAnswerLines, fillPage: false };
@@ -166,6 +176,7 @@ export function answerLayoutFrom(config: { answerLayout?: Partial<AnswerLayout> 
       perPage: Number.isInteger(perPage) && perPage >= 0 && perPage <= 4 ? perPage : defaultDescriptivePerPage,
       linesPerQuestion: Number.isInteger(lines) && lines >= 1 && lines <= maxAnswerLines ? lines : startingAnswerLines,
       fillPage: stored.fillPage === true,
+      ...(typeof stored.newPage === "boolean" ? { newPage: stored.newPage } : {}),
     };
   }
   const legacy = config?.answerLines;

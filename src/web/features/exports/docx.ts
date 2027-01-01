@@ -94,6 +94,8 @@ export async function buildCombinedDocx(models: RenderModel[]): Promise<Blob> {
   type ParaOptions = {
     bold?: boolean; italic?: boolean; align?: (typeof AlignmentType)[keyof typeof AlignmentType]; keepNext?: boolean; size?: number;
     indent?: number; color?: string; spacingAfter?: number; pageBreakBefore?: boolean;
+    /** Text printed at the right margin after a right-aligned tab (for example the marks). */
+    right?: string;
     border?: ConstructorParameters<typeof Paragraph>[0] extends infer O ? O extends { border?: infer B } ? B : never : never;
     shading?: { fill: string; type: (typeof d.ShadingType)[keyof typeof d.ShadingType]; color: string };
   };
@@ -116,11 +118,12 @@ export async function buildCombinedDocx(models: RenderModel[]): Promise<Blob> {
         shading: opts.shading,
         indent: opts.indent ? { left: opts.indent } : undefined,
         spacing: { after: opts.spacingAfter ?? 60, line: Math.round(240 * lineFactor) },
-        children: text.split("\n").flatMap((line, i) => [
+        tabStops: opts.right ? [{ type: d.TabStopType.RIGHT, position: pageWidth - (opts.indent ?? 0) }] : undefined,
+        children: [...text.split("\n").flatMap((line, i) => [
           ...(i > 0 ? [new TextRun({ break: 1 })] : []),
           ...scriptRuns(line).map(({ text, script }) => new TextRun({ text, bold: opts.bold, italics: opts.italic, size: opts.size ?? size,
             sizeComplexScript: opts.size ?? size, color: opts.color, font: script ? `Noto Sans ${script}` : undefined })),
-        ]),
+        ]), ...(opts.right ? [new TextRun({ children: [new d.Tab(), opts.right], size: opts.size ?? size })] : [])],
       });
     const header: Array<InstanceType<typeof Paragraph> | InstanceType<typeof Table>> = [];
     const logoParagraphs = (pos: string, alignment: (typeof AlignmentType)[keyof typeof AlignmentType]): InstanceType<typeof Paragraph>[] =>
@@ -174,16 +177,17 @@ export async function buildCombinedDocx(models: RenderModel[]): Promise<Blob> {
     } else if (candidateFields.length) {
       // Two fields per row; a right tab with an underscore leader rules the blank to the end of each half.
       const half = Math.floor(pageWidth / 2);
-      const field = (name?: string) => new TableCell({ borders: noBorders, width: { size: half, type: WidthType.DXA }, children: [name ? new Paragraph({
+      // A field alone on the last row spans both columns, so a long label stays on one line.
+      const field = (name: string, span = 1) => new TableCell({ borders: noBorders, columnSpan: span, width: { size: half * span, type: WidthType.DXA }, children: [new Paragraph({
         spacing: { before: 60, after: 60 },
-        tabStops: [{ type: d.TabStopType.RIGHT, position: half - 240, leader: d.LeaderType.UNDERSCORE }],
+        tabStops: [{ type: d.TabStopType.RIGHT, position: half * span - 240, leader: d.LeaderType.UNDERSCORE }],
         children: [...scriptRuns(`${name}: `).map(({ text, script }) => new TextRun({ text, size, sizeComplexScript: size, font: script ? `Noto Sans ${script}` : undefined })),
           new TextRun({ children: [new d.Tab()], color: "444444" })],
-      }) : new Paragraph("")] });
+      })] });
       header.push(new Table({
         width: { size: half * 2, type: WidthType.DXA }, columnWidths: [half, half], layout: d.TableLayoutType.FIXED, borders: noBorders,
         margins: { left: 0, right: 0 },
-        rows: candidateRows(candidateFields).map(([a, b]) => new TableRow({ children: [field(a), field(b)] })),
+        rows: candidateRows(candidateFields).map(([a, b]) => new TableRow({ children: b ? [field(a!), field(b)] : [field(a!, 2)] })),
       }), new Paragraph({ spacing: { after: 120 } }));
     }
     if (instructions) {
@@ -224,7 +228,7 @@ export async function buildCombinedDocx(models: RenderModel[]): Promise<Blob> {
             })) })],
           }));
         } else {
-          body.push(para(`${number} ${it.text}${multi}${marks}${deduction}`, { keepNext: hasMore, spacingAfter: 40, pageBreakBefore: breakHere }));
+          body.push(para(`${number} ${it.text}${multi}${deduction}`, { keepNext: hasMore, spacingAfter: 40, pageBreakBefore: breakHere, right: marks.trim() || undefined }));
         }
         if (it.options && !isKey) {
           const perRow = optionColumnsFor(it, t.optionLayout);

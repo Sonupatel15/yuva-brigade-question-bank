@@ -13,7 +13,7 @@ import {
 import { isAdmin, loadTemplate, personalTemplateId, registerTemplates, templateFromRow } from "./templates.ts";
 import { footerArtworkReserve, paperBranding } from "../../shared/paper-branding.ts";
 import { formatOptionLabel, lineSpacingFactor, marginPoints } from "../../shared/paper-design.ts";
-import { answerFooterReserve, answerLayoutFrom, fillAnswerLines, isPageSize, optionColumns, pageSizeOf, type AnswerLayout } from "../../shared/paper-layout.ts";
+import { answerFooterReserve, answerLayoutFrom, descriptiveStartsOnNewPage, fillAnswerLines, isPageSize, optionColumns, pageSizeOf, type AnswerLayout } from "../../shared/paper-layout.ts";
 import { fillLabel, isLabelLanguage, resolveCandidateField, resolveInstructionText, resolveLabels, sectionLetter } from "../../shared/paper-labels.ts";
 import { compareSetCodes, maxDistinctSets, nthPermutation, setCode, setIndex, setLimitExplanation } from "../../shared/paper-sets.ts";
 import {
@@ -1052,7 +1052,9 @@ async function buildRenderModel(
       } else {
         if (kind === "question_paper") {
           if (!layout) r.answerLines = (paper.config?.answerLines ?? item.answerLines) || undefined;
-          else if (layout.perPage === 0) {
+          else if (layout.perPage === 0 || (!descriptiveStartsOnNewPage(layout) && rendered.length < layout.perPage)) {
+            // Lines per question; also the first group of a per-sheet layout that follows the MCQs on their page.
+            if (layout.perPage === 0 && rendered.length === 0 && layout.newPage === true && order.mcq?.length) r.pageBreakBefore = true;
             if (layout.lines) r.answerLines = layout.linesPerQuestion;
             else r.answerSpace = layout.linesPerQuestion;
           } else {
@@ -1092,7 +1094,7 @@ async function buildRenderModel(
       ...paperBranding(template), institution: settings.institution, address: settings.address,
       headerLines: settings.headerLines, instructions: resolvedGeneralInstructions, footer: paper.details.footerText || settings.footer,
       pageNumbers: settings.pageNumbers, pageSize, fontSize: settings.fontSize, design,
-      optionLayout, showMarks: settings.showMarks, candidateFields: resolvedCandidateFields,
+      optionLayout, showMarks: kind === "question_paper" ? paper.details.showMarks ?? settings.showMarks : settings.showMarks, candidateFields: resolvedCandidateFields,
       display: { ...settings.display, set: showSetNumber }, labels, labelLanguage: paperLanguage,
       questionBreak: paper.details.questionBreak ?? settings.questionBreak,
     },

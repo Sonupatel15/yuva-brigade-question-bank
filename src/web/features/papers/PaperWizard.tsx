@@ -100,7 +100,7 @@ const initial: Config = {
   useNegativeMarking: false,
   negativeMarkMode: "absolute",
   negativeMarkOverride: "0",
-  answerSpace: { lines: defaultAnswerLayout.lines, perPage: defaultAnswerLayout.perPage, linesPerQuestion: String(startingAnswerLines), fillPage: false },
+  answerSpace: { lines: defaultAnswerLayout.lines, perPage: defaultAnswerLayout.perPage, linesPerQuestion: String(startingAnswerLines), fillPage: true },
   pageSize: "",
   useInclusion: false,
   inclusionPercent: "30",
@@ -218,6 +218,7 @@ export function PaperWizard({ multiSet = false }: { multiSet?: boolean }): JSX.E
   const templateBreak: QuestionBreak = selectedTemplate?.settings.questionBreak ?? "keep";
   const templateOptionLayout: OptionLayout = selectedTemplate?.settings.optionLayout ?? "vertical";
   const showSetNumber = c.details.showSetNumber ?? selectedTemplate?.settings.display.set === true;
+  const showMarks = c.details.showMarks ?? selectedTemplate?.settings.showMarks !== false;
   const hasFooterArtwork = !!selectedTemplate && !!paperBranding(selectedTemplate).footerArtwork;
   // The set limit counts question orders only: MCQs! x descriptive! (option order is not counted).
   const plannedMCQ = c.selectionMode === "manual" ? pinnedMCQ.length : c.mcqCount;
@@ -424,6 +425,7 @@ export function PaperWizard({ multiSet = false }: { multiSet?: boolean }): JSX.E
                 ...(Object.keys(optionLayoutOptions) as OptionLayout[]).map((key) => ({ value: key, label: optionLayoutOptions[key] }))]}
               hint="Compact puts short options (years, single words) side by side to fit more questions on a page; longer options stay one per line." />
           </div>
+          <Check label="Show marks after each question on the question paper" checked={showMarks} onChange={(v) => setD({ showMarks: v })} />
           <TextField label="Footer text (optional)" maxLength={maxPaperFooterLength} value={c.details.footerText ?? ""}
             onChange={(v) => setD({ footerText: v })} hint="Leave blank to use the template’s footer text. Text appears over the footer image when one is present." />
         </section>
@@ -733,6 +735,7 @@ export function PaperWizard({ multiSet = false }: { multiSet?: boolean }): JSX.E
             <dt>Template</dt><dd>{templates.find((t) => t.id === c.templateId)?.name ?? "Default"}</dd>
             <dt>Paper language</dt><dd>{labelLanguageOptions.find((o) => o.value === c.details.labelLanguage)?.label ?? `Template default (${templateLanguage})`}</dd>
             <dt>Page breaks</dt><dd>{questionBreakOptions[c.details.questionBreak ?? templateBreak]}</dd>
+            <dt>Marks after each question</dt><dd>{showMarks ? "Shown, at the right margin" : "Hidden"}</dd>
             <dt>MCQ option layout</dt><dd>{optionLayoutOptions[c.details.optionLayout ?? templateOptionLayout]}</dd>
             {c.details.footerText?.trim() ? <><dt>Footer text</dt><dd>{c.details.footerText.trim()}</dd></> : null}
             {totalMarksEstimate !== undefined && !multiSet ? (<><dt>Total marks</dt><dd>{fmtMarks(totalMarksEstimate)}</dd></>) : null}

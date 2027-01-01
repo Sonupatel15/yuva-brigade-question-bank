@@ -111,7 +111,9 @@ For descriptive questions with long answer space, only the first lines are kept 
 - `perPage` mode spreads descriptive questions across sheets; lines fill the rest of each sheet.
 - New **`fillPage`** checkbox: *"Extend answer lines to the end of the page (over the footer logo or flag)"*. Only for per-sheet answer space.
   - Off (default): `answerFooterReserve` keeps the artwork's space free at the bottom when the template has footer artwork, so lines stop above the logo/flag. The space comes from `footerArtworkReserve(pageWidth, margin)` in `paper-branding.ts`: the artwork is drawn as wide as the content at its aspect ratio, `footerInset` (14 pt) above the page edge, so the reserve grows with the page size (about 124 pt on A4, never less than 90 pt).
-  - In continuous layout (no per-sheet breaks) the PDF moves any answer line that would reach the footer artwork to the next page.
+  - New papers start with this option **on** in the wizard, so lines run over the footer artwork unless it is switched off.
+- *Set the answer space by*: **Questions per sheet** (`perPage` 1–4) or **Lines per question** (`perPage` 0, `linesPerQuestion`). *Include answer lines* off leaves blank space of the same height (`answerSpace`) in either mode.
+- **`newPage`** — *Start descriptive questions on a new page*. Missing means the mode's default (`descriptiveStartsOnNewPage`): per sheet starts a new page, lines per question follows the MCQs. Per sheet with `newPage: false`: the first group follows the MCQs with `linesPerQuestion` lines each, and later groups start new sheets.
   - On: only 24 pt is reserved (page number) and lines are computed with a 0.95 fill factor, so they run down over the artwork.
 
 ## 7. Set number on papers
@@ -215,13 +217,17 @@ The set code ("Set B") still uses `details.showSetNumber`. Both labels have Kann
 
 The server works out the count (`optionColumns` in `paper-layout.ts`, from the option text length, font size, page size and margins) and puts it on each MCQ in the render model as `optionColumns`. The preview, PDF and DOCX print that many options per row, in reading order (A B / C D). Render models without it fall back to the template layout.
 
+## 11a. Marks after each question
+
+`details.showMarks` (wizard and *Edit details*: *Show marks after each question on the question paper*) overrides the template's `showMarks` on question papers; answer keys keep the template setting. The PDF prints the marks at the right margin, level with the last line of the question (DOCX: right-aligned tab stop; preview: flex column).
+
 ## 12. Must-include shares per section
 
 With *Prioritise must-include questions* on, one share applies to both sections. *Keep separate shares for MCQs and descriptive questions* (off by default) shows an MCQ share and a descriptive share instead. The wizard sends `inclusion: { enabled, percent, separate: true, mcqPercent, descriptivePercent }`; `inclusionPercent(inclusion, section)` in `generator.ts` picks the share for each section. The same wizard serves standard and multiple-set papers.
 
 ## 13. Candidate fields in the paper language
 
-Standard candidate fields are translated by `resolveCandidateField`. In Kannada they print as ವಿದ್ಯಾರ್ಥಿಯ ಹೆಸರು (Name), ಶಾಲೆಯ ಹೆಸರು (School Name), ತರಗತಿ (Class), ಕ್ರಮ ಸಂಖ್ಯೆ (ರೋಲ್ ನಂಬರ್) (Roll No) and ಪೋಷಕರ ಮೊಬೈಲ್ ನಂಬರ್ (Parent's Mobile No). The Yuva Brigade template uses all five; **migration `0005_yuva_candidate_fields.sql`** adds them to an existing Yuva Brigade template that still has the original fields (Name, Roll No). In the "lines" candidate style, the PDF and DOCX print two fields per row with a ruled blank after each.
+Standard candidate fields are translated by `resolveCandidateField`. In Kannada they print as ವಿದ್ಯಾರ್ಥಿಯ ಹೆಸರು (Name), ಶಾಲೆಯ ಹೆಸರು (School Name), ತರಗತಿ (Class), ಕ್ರಮ ಸಂಖ್ಯೆ (ರೋಲ್ ನಂಬರ್) (Roll No) and ಪೋಷಕರ ಮೊಬೈಲ್ ನಂಬರ್ (Parent's Mobile No). The Yuva Brigade template uses all five; **migration `0005_yuva_candidate_fields.sql`** adds them to an existing Yuva Brigade template that still has the original fields (Name, Roll No). In the "lines" candidate style, the PDF and DOCX print two fields per row with a ruled blank after each; a field alone on the last row uses the whole width so its label stays on one line.
 
 ## 14. Tests that cover this
 

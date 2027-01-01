@@ -150,6 +150,8 @@ export interface PaperDetails {
   questionBreak?: QuestionBreak;
   /** Overrides the template's MCQ option layout for this paper. */
   optionLayout?: OptionLayout;
+  /** Overrides the template's "marks after each question" option on the question paper. */
+  showMarks?: boolean;
   /** Overrides the template's "show set number" option for this paper. */
   showSetNumber?: boolean;
 }
