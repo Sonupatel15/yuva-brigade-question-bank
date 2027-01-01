@@ -14,7 +14,8 @@ This page follows a question paper from the wizard to the downloaded files, and 
 | `multiSet` | Optional: turns on multiple-set generation (section 10). |
 | `shuffleQuestions`, `shuffleOptions` | Whether sets B, C, … change question order and option order. Set A always keeps the original order. |
 | `templateId` | Template whose settings are used when rendering. |
-| `details` | Printed details: title, class, subject, date, duration, instructions, `pageSize`, `questionOrder`, `answerLayout`, and the new `labelLanguage`, `questionBreak`, `showSetNumber`. Empty values fall back to the template. |
+| `details` | Printed details: title, class, subject, date, duration, instructions, `pageSize`, `questionOrder`, `answerLayout`, and the new `labelLanguage`, `questionBreak`, `optionLayout`, `showSetNumber`. Empty values fall back to the template. |
+| `inclusion` | Optional must-include priority: `{ enabled, percent }`, or with `separate: true` its own `mcqPercent` and `descriptivePercent` (section 12). |
 | `seed` | Optional, makes the paper reproducible. |
 
 `generatePaper` (`src/server/papers/index.ts`) picks the questions, snapshots them into `paper_items`, then calls `setStatements` to write one `paper_sets` row per set.
@@ -109,7 +110,8 @@ For descriptive questions with long answer space, only the first lines are kept 
 
 - `perPage` mode spreads descriptive questions across sheets; lines fill the rest of each sheet.
 - New **`fillPage`** checkbox: *"Extend answer lines to the end of the page (over the footer logo or flag)"*. Only for per-sheet answer space.
-  - Off (default): `answerFooterReserve` keeps about 90 pt free at the bottom when the template has footer artwork, so lines stop above the logo/flag.
+  - Off (default): `answerFooterReserve` keeps the artwork's space free at the bottom when the template has footer artwork, so lines stop above the logo/flag. The space comes from `footerArtworkReserve(pageWidth, margin)` in `paper-branding.ts`: the artwork is drawn as wide as the content at its aspect ratio, `footerInset` (14 pt) above the page edge, so the reserve grows with the page size (about 124 pt on A4, never less than 90 pt).
+  - In continuous layout (no per-sheet breaks) the PDF moves any answer line that would reach the footer artwork to the next page.
   - On: only 24 pt is reserved (page number) and lines are computed with a 0.95 fill factor, so they run down over the artwork.
 
 ## 7. Set number on papers
@@ -201,7 +203,27 @@ The set code ("Set B") still uses `details.showSetNumber`. Both labels have Kann
 
 **Online sessions.** Before joining, a session shows the set's question count and marks. An attempt's `max_score` is its set's `totalMarks`.
 
-## 11. Tests that cover this
+## 11. MCQ option layout
+
+`optionLayout` in template settings (default `vertical`), overridable per paper in `details.optionLayout` (wizard and *Edit details*):
+
+| Value | Label in the UI | Effect |
+|---|---|---|
+| `vertical` | One option per line | As before. |
+| `grid` | 2 x 2 grid | Two options per row. |
+| `compact` | Compact: short options side by side | Per question: all options on one row when they are short (years, single words), else two per row, else one per line. |
+
+The server works out the count (`optionColumns` in `paper-layout.ts`, from the option text length, font size, page size and margins) and puts it on each MCQ in the render model as `optionColumns`. The preview, PDF and DOCX print that many options per row, in reading order (A B / C D). Render models without it fall back to the template layout.
+
+## 12. Must-include shares per section
+
+With *Prioritise must-include questions* on, one share applies to both sections. *Keep separate shares for MCQs and descriptive questions* (off by default) shows an MCQ share and a descriptive share instead. The wizard sends `inclusion: { enabled, percent, separate: true, mcqPercent, descriptivePercent }`; `inclusionPercent(inclusion, section)` in `generator.ts` picks the share for each section. The same wizard serves standard and multiple-set papers.
+
+## 13. Candidate fields in the paper language
+
+Standard candidate fields are translated by `resolveCandidateField`. In Kannada they print as ವಿದ್ಯಾರ್ಥಿಯ ಹೆಸರು (Name), ಶಾಲೆಯ ಹೆಸರು (School Name), ತರಗತಿ (Class), ಕ್ರಮ ಸಂಖ್ಯೆ (ರೋಲ್ ನಂಬರ್) (Roll No) and ಪೋಷಕರ ಮೊಬೈಲ್ ನಂಬರ್ (Parent's Mobile No). The Yuva Brigade template uses all five; **migration `0005_yuva_candidate_fields.sql`** adds them to an existing Yuva Brigade template that still has the original fields (Name, Roll No). In the "lines" candidate style, the PDF and DOCX print two fields per row with a ruled blank after each.
+
+## 14. Tests that cover this
 
 - `src/server/papers/combinations.test.ts`: similarity limit on every pair, per-set counts, distinct sets, deterministic maximum, prefix property, and the upper bound checked against an exhaustive search on small pools.
 - `src/server/papers/multiset.test.ts` (HTTP and SQLite):
@@ -212,4 +234,4 @@ The set code ("Set B") still uses `details.showSetNumber`. Both labels have Kann
   - reshuffle and limit edits;
   - session totals.
 - `src/server/papers/sets.test.ts`: set codes and ordering, factorial limit and wording, `setOrders` gives distinct orders, label resolution (custom text, per-label language, placeholders).
-- `src/server/papers/papers.test.ts`: 6 sets A–F with distinct orders from 3 MCQs; 7 sets rejected with the explanation; Kannada labels and section titles in the render model; set number off by default; `fillPage` gives more lines.
+- `src/server/papers/papers.test.ts`: 6 sets A–F with distinct orders from 3 MCQs; 7 sets rejected with the explanation; Kannada labels and section titles in the render model; set number off by default; `fillPage` gives more lines; the footer reserve clears the artwork; compact option layout; separate must-include shares; Yuva Brigade candidate fields.

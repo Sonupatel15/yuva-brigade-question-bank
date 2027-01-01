@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { isLabelLanguage } from "../../shared/paper-labels.ts";
-import { isQuestionBreak, maxAnswerLines, maxPaperFooterLength, pageSizeNames } from "../../shared/paper-layout.ts";
+import { isOptionLayout, isQuestionBreak, maxAnswerLines, maxPaperFooterLength, pageSizeNames } from "../../shared/paper-layout.ts";
 import { maxMultiSets } from "../../shared/paper-combinations.ts";
 import { maxPaperSets } from "../../shared/paper-sets.ts";
 import { ApiError, num, str, type Context, type SqlValue } from "../core.ts";
@@ -22,8 +22,19 @@ export const pageSizeSchema = z.enum(pageSizeNames as [string, ...string[]]);
 export const inclusionSchema = z.object({
   enabled: z.boolean().default(false),
   percent: z.number().int().min(0).max(100).default(0),
+  /** Use mcqPercent and descriptivePercent instead of one share for both sections. */
+  separate: z.boolean().default(false),
+  mcqPercent: z.number().int().min(0).max(100).optional(),
+  descriptivePercent: z.number().int().min(0).max(100).optional(),
 });
 export type InclusionConfig = z.output<typeof inclusionSchema>;
+
+/** The must-include share for one section: its own percentage when the sections are kept separate. */
+export function inclusionPercent(inclusion: InclusionConfig | undefined, section: "mcq" | "descriptive"): number {
+  if (!inclusion?.enabled) return 0;
+  if (!inclusion.separate) return inclusion.percent;
+  return (section === "mcq" ? inclusion.mcqPercent : inclusion.descriptivePercent) ?? inclusion.percent;
+}
 /** Multiple-set generation: every set draws its own combination of questions from the paper's question pool. */
 export const multiSetSchema = z.object({
   mcqPerSet: z.number().int().min(0).max(500),
@@ -43,11 +54,12 @@ const detailsObject = z.object({
   /** Paper-level overrides of template defaults. Missing means "use the template". */
   labelLanguage: z.string().optional().transform((v) => isLabelLanguage(v) ? v : undefined),
   questionBreak: z.string().optional().transform((v) => isQuestionBreak(v) ? v : undefined),
+  optionLayout: z.string().optional().transform((v) => isOptionLayout(v) ? v : undefined),
   showSetNumber: z.boolean().optional(),
 });
 export const detailsSchema = detailsObject.nullish().transform((v): z.output<typeof detailsObject> => v ?? ({
   title: "", examName: "", className: "", subject: "", date: "", durationMinutes: 0, instructions: "",
-  labelLanguage: undefined, questionBreak: undefined,
+  labelLanguage: undefined, questionBreak: undefined, optionLayout: undefined,
 }));
 export type PaperDetails = z.output<typeof detailsSchema>;
 
@@ -334,7 +346,7 @@ export async function paperCandidates(c: Context, section: Section, filters: Gen
  */
 export function selectWithInclusion(
   type: string, count: number, targets: number[], pinned: number[], candidates: Candidate[][], rng: PaperRandom,
-  inclusion: InclusionConfig | undefined, pinnedMust = 0,
+  inclusion: Pick<InclusionConfig, "enabled" | "percent"> | undefined, pinnedMust = 0,
 ): ReturnType<typeof select> {
   if (!inclusion?.enabled || inclusion.percent <= 0) return select(type, count, targets, pinned, candidates, rng);
   const remaining = Math.max(0, count - pinned.reduce((a, b) => a + b, 0));

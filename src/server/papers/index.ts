@@ -8,12 +8,12 @@ import { sharedWhere, staffAccess, type StaffAccess } from "../sharing.ts";
 import {
   answerLayoutSchema, answerLinesSchema, classificationMatch, compare, detailsSchema, distribute, flag, generateSchema, groupTypes, identity,
   insufficientQuestions, int, isMCQ, levels, multiSetSchema, newSeed, normaliseGenerate, paperCandidates, PaperRandom, pageSizeSchema,
-  round2, sectionOf, selectWithInclusion, text, texts, type GenerateInput, type PaperDetails, type Section,
+  inclusionPercent, round2, sectionOf, selectWithInclusion, text, texts, type GenerateInput, type PaperDetails, type Section,
 } from "./generator.ts";
 import { isAdmin, loadTemplate, personalTemplateId, registerTemplates, templateFromRow } from "./templates.ts";
-import { paperBranding } from "../../shared/paper-branding.ts";
+import { footerArtworkReserve, paperBranding } from "../../shared/paper-branding.ts";
 import { formatOptionLabel, lineSpacingFactor, marginPoints } from "../../shared/paper-design.ts";
-import { answerFooterReserve, answerLayoutFrom, fillAnswerLines, isPageSize, type AnswerLayout } from "../../shared/paper-layout.ts";
+import { answerFooterReserve, answerLayoutFrom, fillAnswerLines, isPageSize, optionColumns, pageSizeOf, type AnswerLayout } from "../../shared/paper-layout.ts";
 import { fillLabel, isLabelLanguage, resolveCandidateField, resolveInstructionText, resolveLabels, sectionLetter } from "../../shared/paper-labels.ts";
 import { compareSetCodes, maxDistinctSets, nthPermutation, setCode, setIndex, setLimitExplanation } from "../../shared/paper-sets.ts";
 import {
@@ -385,7 +385,8 @@ async function generatePaper(c: Context, input: GenerateInput) {
       const anchors = levels.map((d) => chosen[section].filter((q) => q.difficulty === d).length);
       const candidates = await paperCandidates(c, section, config.filters, config.excludeUsedWithinDays, seen);
       const pinnedMust = chosen[section].filter((q) => q.inclusion === "must_include").length;
-      const result = selectWithInclusion(label, count, targets, anchors, candidates, rng, config.inclusion, pinnedMust);
+      const inclusion = config.inclusion && { ...config.inclusion, percent: inclusionPercent(config.inclusion, section) };
+      const result = selectWithInclusion(label, count, targets, anchors, candidates, rng, inclusion, pinnedMust);
       if ("shortfall" in result) shortfalls.push(result.shortfall);
       else {
         picks[section] = result.picked;
@@ -975,7 +976,7 @@ async function updateDetails(c: Context, paperId: string, input: z.output<typeof
 type RenderAnswer = { labels?: string[]; text: string; explanation?: string; notes?: string };
 type RenderItem = {
   number: number; text: string; marks: number; negativeMark?: number; multi?: boolean;
-  options?: { label: string; text: string }[]; answerLines?: number; answerSpace?: number; pageBreakBefore?: boolean; answer?: RenderAnswer;
+  options?: { label: string; text: string }[]; optionColumns?: number; answerLines?: number; answerSpace?: number; pageBreakBefore?: boolean; answer?: RenderAnswer;
 };
 
 async function buildRenderModel(
@@ -1016,6 +1017,8 @@ async function buildRenderModel(
     ? paper.details.descriptiveInstructions.trim()
     : resolveInstructionText(settings.sectionBInstructions, "descriptive", paperLanguage);
   const resolvedCandidateFields = settings.candidateFields.map((field) => resolveCandidateField(field, paperLanguage));
+  const optionLayout = paper.details.optionLayout ?? settings.optionLayout;
+  const artworkReserve = footerArtworkReserve(pageSizeOf(pageSize).width, margin);
   let number = 0;
   const section = (section: Section, title: string, instructions: string, keys: string[]) => {
     const rendered: RenderItem[] = [];
@@ -1042,6 +1045,9 @@ async function buildRenderModel(
           }
           return { label, text: option.text };
         }) : undefined;
+        if (r.options && kind === "question_paper") {
+          r.optionColumns = optionColumns(optionLayout, r.options, { pageSize, fontSize: settings.fontSize, margin });
+        }
         answer = { labels: optLabels.length ? optLabels : undefined, text: optTexts.join("; ") };
       } else {
         if (kind === "question_paper") {
@@ -1057,7 +1063,7 @@ async function buildRenderModel(
             const count = fillAnswerLines({
               pageSize, fontSize: settings.fontSize, margin, lineSpacing: lineSpacingFactor(design.lineSpacing), perPage: layout.perPage,
               stemChars: item.stem.length + 12, headingLines: firstSheet ? 2 + Math.ceil(instructions.length / 90) / layout.perPage : 0,
-              footerReserve: answerFooterReserve(!!(template.footerArtworkUrl || settings.letterhead === "yuva-brigade"), layout.fillPage),
+              footerReserve: answerFooterReserve(!!(template.footerArtworkUrl || settings.letterhead === "yuva-brigade"), layout.fillPage, artworkReserve),
               fill: layout.fillPage ? 0.95 : 0.9,
             });
             if (layout.lines) r.answerLines = count;
@@ -1086,7 +1092,7 @@ async function buildRenderModel(
       ...paperBranding(template), institution: settings.institution, address: settings.address,
       headerLines: settings.headerLines, instructions: resolvedGeneralInstructions, footer: paper.details.footerText || settings.footer,
       pageNumbers: settings.pageNumbers, pageSize, fontSize: settings.fontSize, design,
-      optionLayout: settings.optionLayout, showMarks: settings.showMarks, candidateFields: resolvedCandidateFields,
+      optionLayout, showMarks: settings.showMarks, candidateFields: resolvedCandidateFields,
       display: { ...settings.display, set: showSetNumber }, labels, labelLanguage: paperLanguage,
       questionBreak: paper.details.questionBreak ?? settings.questionBreak,
     },

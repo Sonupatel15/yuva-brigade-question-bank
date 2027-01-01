@@ -1,3 +1,4 @@
+import { footerArtworkReserve } from "../../../shared/paper-branding";
 import { marginPoints, type TemplateDesign } from "../../../shared/paper-design";
 import {
   answerFooterReserve, descriptivePerPageOptions, fillAnswerLines, maxAnswerLines, pageSizeOf, perPageLabel, validAnswerLines, answerLinesError,
@@ -38,9 +39,10 @@ export function AnswerSpaceFields({ value, onChange, pageSize, fontSize = 11, de
 }): JSX.Element {
   const set = (patch: Partial<AnswerSpaceDraft>): void => onChange({ ...value, ...patch });
   const fillPage = value.fillPage === true;
+  const margin = marginPoints(design?.margins);
   const estimate = value.perPage > 0 ? fillAnswerLines({
-    pageSize, fontSize, margin: marginPoints(design?.margins), lineSpacing: Number(design?.lineSpacing) || 1, perPage: value.perPage, stemChars: 120,
-    footerReserve: answerFooterReserve(hasFooterArtwork, fillPage), fill: fillPage ? 0.95 : 0.9,
+    pageSize, fontSize, margin, lineSpacing: Number(design?.lineSpacing) || 1, perPage: value.perPage, stemChars: 120,
+    footerReserve: answerFooterReserve(hasFooterArtwork, fillPage, footerArtworkReserve(pageSizeOf(pageSize).width, margin)), fill: fillPage ? 0.95 : 0.9,
   }) : 0;
   const sheet = pageSizeOf(pageSize).label.split(" (")[0];
   return (

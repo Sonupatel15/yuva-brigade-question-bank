@@ -6,7 +6,7 @@ import { formatNumber, lineSpacingFactor, marginPoints } from "../../../shared/p
 import { linePitch, pageSizeOf } from "../../../shared/paper-layout";
 import type { RenderModel } from "../../lib/types";
 import { fmtMarks } from "../../lib/format";
-import { paperDisplay } from "./paperDisplay";
+import { candidateRows, optionColumnsFor, paperDisplay } from "./paperDisplay";
 import { scriptText } from "./pdfText";
 import { watermarkImage } from "./watermarkImage";
 
@@ -51,7 +51,8 @@ export async function buildCombinedPdf(models: RenderModel[]): Promise<Blob> {
       alignment: branded && position !== "centre" ? (position === "left" ? "left" : "right") : "center", margin: [0, 0, 0, 4] }];
   });
   const pitch = linePitch(size, spacing);
-  const answerLine = (dotted: boolean): Content => ({
+  const answerLine = (dotted: boolean, headlineLevel?: number): Content => ({
+    headlineLevel,
     canvas: [{ type: "line", x1: 20, x2: contentWidth, y1: 0, y2: 0, lineWidth: 0.5, lineColor: "#888888", ...(dotted ? { dash: { length: 1.5, space: 2.5 } } : {}) }],
     margin: [0, pitch - 0.5, 0, 0],
   });
@@ -105,7 +106,17 @@ export async function buildCombinedPdf(models: RenderModel[]): Promise<Blob> {
       content.push({ table: { widths: [110, "*"], body: candidateFields.map((field) => [text(field, { bold: true }), ""]) },
         layout: { hLineColor: () => "#666666", vLineColor: () => "#666666", paddingTop: () => 5, paddingBottom: () => 5 }, margin: [0, 4, 0, 10] });
     } else if (candidateFields.length) {
-      content.push(text(candidateFields.map((field) => `${field}: ____________________`).join("   "), { margin: [0, 0, 0, 8] }));
+      // Label, then a ruled blank running to the end of its half of the line.
+      const noBorder: [boolean, boolean, boolean, boolean] = [false, false, false, false];
+      const blank = { text: "", border: [false, false, false, true] as [boolean, boolean, boolean, boolean] };
+      const empty = { text: "", border: noBorder };
+      const label = (field: string) => ({ ...text(`${field}:`), border: noBorder });
+      content.push({
+        table: { widths: ["auto", "*", "auto", "*"], body: candidateRows(candidateFields).map(([a, b]) =>
+          [label(a!), blank, ...(b ? [label(b), blank] : [empty, empty])]) },
+        layout: { hLineColor: () => "#444444", hLineWidth: () => 0.6, paddingLeft: (i) => i === 2 ? 14 : 2, paddingRight: () => 2, paddingTop: () => 5, paddingBottom: () => 1 },
+        margin: [0, 0, 0, 8],
+      });
     }
     if (instructions) {
       content.push(
@@ -115,6 +126,8 @@ export async function buildCombinedPdf(models: RenderModel[]): Promise<Blob> {
       );
     }
     for (const section of model.sections) {
+      // Per-sheet answer space is sized on the server to stop above the artwork; continuous lines are guarded here.
+      const guardArtwork = !!t.footerArtwork && !section.items.some((item) => item.pageBreakBefore);
       const heading = [showSectionHeadings ? section.title : "", showSectionMarks ? `(${fmtMarks(section.totalMarks)} ${labels.marks})` : ""].filter(Boolean).join("    ");
       const firstBreaks = !isKey && !!section.items[0]?.pageBreakBefore;
       if (heading) content.push(sectionHeading(heading, firstBreaks));
@@ -150,11 +163,12 @@ export async function buildCombinedPdf(models: RenderModel[]): Promise<Blob> {
           const options = item.options.map((o) => ({
             columns: [{ ...text(`(${o.label})`), width: "auto" as const }, { ...text(o.text), width: "*" as const }], columnGap: 4,
           }));
-          if (t.optionLayout === "grid") {
-            for (let i = 0; i < options.length; i += 2) {
-              const pair: Content[] = options.slice(i, i + 2);
-              if (pair.length === 1) pair.push({ text: "" });
-              block.push({ columns: pair, columnGap: 10, margin: [20, 0, 0, 2] });
+          const perRow = optionColumnsFor(item, t.optionLayout);
+          if (perRow > 1) {
+            for (let i = 0; i < options.length; i += perRow) {
+              const row: Content[] = options.slice(i, i + perRow);
+              while (row.length < perRow) row.push({ text: "" });
+              block.push({ columns: row, columnGap: 10, margin: [20, 0, 0, 2] });
             }
           } else {
             block.push({ stack: options, margin: [20, 0, 0, 2] });
@@ -167,7 +181,12 @@ export async function buildCombinedPdf(models: RenderModel[]): Promise<Blob> {
             // A box taller than most of a page cannot travel with its question.
             (height < usableHeight * 0.6 ? block : rest).push(box);
           } else {
-            for (let i = 0; i < item.answerLines; i++) (i < 2 ? block : rest).push(answerLine(design.answerLineStyle === "dotted"));
+            for (let i = 0; i < item.answerLines; i++) {
+              // Continuous layout: lines that would reach the footer artwork move to the next page (see pageBreakBefore).
+              // The first two lines travel with the question (unbreakable), so only the rest are guarded.
+              if (i < 2) block.push(answerLine(design.answerLineStyle === "dotted"));
+              else rest.push(answerLine(design.answerLineStyle === "dotted", guardArtwork ? 2 : undefined));
+            }
           }
         }
         if (!isKey && item.answerSpace) rest.push({ text: "", margin: [0, item.answerSpace * pitch, 0, 0] });
@@ -201,6 +220,8 @@ export async function buildCombinedPdf(models: RenderModel[]): Promise<Blob> {
   const footerFor = (page: number, pages: number) => text([footer, t.pageNumbers ? pageLabel(page, pages) : ""].filter(Boolean).join("    "));
   footerFor(0, 0);
   const artworkHeight = contentWidth * yuvaLetterhead.footerAspect;
+  /** Distance from the top of the page to the top of the footer artwork. */
+  const artworkTop = sheet.height - artworkHeight - yuvaLetterhead.footerInset;
   if (t.footerArtwork) images.letterhead = new URL(t.footerArtwork, window.location.origin).href;
   const watermarks = await Promise.all((t.watermarks ?? []).map(async (mark) => {
     const key = `watermark-${mark.slot}`;
@@ -221,7 +242,7 @@ export async function buildCombinedPdf(models: RenderModel[]): Promise<Blob> {
       ] }] : []),
       ...(t.footerArtwork ? [{
         image: "letterhead", cover: { width: contentWidth, height: artworkHeight },
-        absolutePosition: { x: margin, y: pageSize.height - artworkHeight - 14 }, opacity: 0.65,
+        absolutePosition: { x: margin, y: pageSize.height - artworkHeight - yuvaLetterhead.footerInset }, opacity: 0.65,
       }] : []),
       ...watermarks.map((mark) => {
         const width = pageSize.width * mark.size / 100;
@@ -229,7 +250,8 @@ export async function buildCombinedPdf(models: RenderModel[]): Promise<Blob> {
           absolutePosition: { x: pageSize.width * mark.x / 100 - width / 2, y: pageSize.height * mark.y / 100 - width / 2 } };
       }),
     ],
-    pageBreakBefore: (node, context) => node.headlineLevel === 1 && context.getFollowingNodesOnPage().length === 0,
+    pageBreakBefore: (node, context) => (node.headlineLevel === 1 && context.getFollowingNodesOnPage().length === 0)
+      || (node.headlineLevel === 2 && node.startPosition.top + pitch > artworkTop),
     footer: (page, pages) => ({
       ...footerFor(page, pages),
       alignment: "center", fontSize: 9, color: "#111111",

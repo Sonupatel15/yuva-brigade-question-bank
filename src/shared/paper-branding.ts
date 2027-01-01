@@ -23,7 +23,18 @@ export const yuvaLetterhead = {
   columns: [48, 32, 20],
   logoWidth: 0.9,
   footerAspect: 455 / 1488,
+  /** Gap between the bottom edge of the page and the footer artwork in the PDF, in points. */
+  footerInset: 14,
 };
+
+/**
+ * Space, in points above the bottom margin, that answer lines must leave free so they stop above the footer
+ * artwork. The PDF draws the artwork as wide as the content, at its aspect ratio, footerInset above the page edge.
+ */
+export function footerArtworkReserve(pageWidth: number, margin: number): number {
+  const artworkHeight = (pageWidth - margin * 2) * yuvaLetterhead.footerAspect;
+  return Math.max(90, Math.ceil(artworkHeight + yuvaLetterhead.footerInset + 8 - margin));
+}
 
 export function paperBranding({ logoUrls, footerArtworkUrl, settings }: {
   logoUrls: LogoUrls;

@@ -2,7 +2,19 @@ import { normaliseDesign } from "../../../shared/paper-design";
 import { fillLabel, resolveLabels, type PaperLabels } from "../../../shared/paper-labels";
 import { displayEnabled } from "../../../shared/paper-layout";
 import { fmtMarks } from "../../lib/format";
-import type { RenderModel } from "../../lib/types";
+import type { RenderItem, RenderModel } from "../../lib/types";
+
+/** Options per row for one MCQ; models made before compact layouts existed fall back to the template layout. */
+export function optionColumnsFor(item: RenderItem, optionLayout: string): number {
+  return item.optionColumns ?? (optionLayout === "grid" ? 2 : 1);
+}
+
+/** Candidate fields two to a row ("Name: ____   Roll No: ____"), so long lists such as five fields stay aligned. */
+export function candidateRows(fields: string[]): string[][] {
+  const rows: string[][] = [];
+  for (let i = 0; i < fields.length; i += 2) rows.push(fields.slice(i, i + 2));
+  return rows;
+}
 
 /** Everything the preview, PDF and DOCX renderers print around the questions, worked out once. */
 export function paperDisplay({ paper: p, template: t, setCode, publicId, kind, sections, setInfo }: RenderModel) {

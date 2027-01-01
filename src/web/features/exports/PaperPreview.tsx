@@ -6,7 +6,7 @@ import { pageSizeOf } from "../../../shared/paper-layout";
 import { fmtMarks } from "../../lib/format";
 import { useListPage } from "../../lib/hooks";
 import type { RenderModel } from "../../lib/types";
-import { paperDisplay } from "./paperDisplay";
+import { optionColumnsFor, paperDisplay } from "./paperDisplay";
 import { PaperWatermarks } from "./PaperWatermarks";
 
 export function PaperFooterArtwork({ model }: { model: RenderModel }): JSX.Element | null {
@@ -117,7 +117,7 @@ export function PaperPreview({ model, logoUrls, paginated = false, onMoveWaterma
                 {t.showMarks ? <span className="mk">[{fmtMarks(it.marks)}]</span> : null}
               </div>
               {it.options && !isKey ? (
-                <div className={`opts ${t.optionLayout === "grid" ? "grid" : ""}`}>
+                <div className={`opts${optionColumnsFor(it, t.optionLayout) > 1 ? ` grid opt-cols-${optionColumnsFor(it, t.optionLayout)}` : ""}`}>
                   {it.options.map((o) => (
                     <div key={o.label} className="opt">
                       <span className="opt-label">({o.label})</span>
