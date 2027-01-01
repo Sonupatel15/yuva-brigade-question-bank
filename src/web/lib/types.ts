@@ -2,7 +2,7 @@
 // packages/api-contract/openapi.yaml.
 
 
-import type { AnswerLayout, PageSize, PaperDisplay, QuestionBreak } from "../../shared/paper-layout";
+import type { AnswerLayout, OptionLayout, PageSize, PaperDisplay, QuestionBreak } from "../../shared/paper-layout";
 import type { LabelKey, LabelLanguage, PaperLabels } from "../../shared/paper-labels";
 import type { TemplateDesign } from "../../shared/paper-design";
 import type { MultiSetConfig } from "../../shared/paper-combinations";
@@ -148,6 +148,8 @@ export interface PaperDetails {
   labelLanguage?: LabelLanguage;
   /** Overrides the template's page-break rule for this paper. */
   questionBreak?: QuestionBreak;
+  /** Overrides the template's MCQ option layout for this paper. */
+  optionLayout?: OptionLayout;
   /** Overrides the template's "show set number" option for this paper. */
   showSetNumber?: boolean;
 }
@@ -263,7 +265,7 @@ export interface TemplateSettings {
   pageNumbers: boolean;
   pageSize: PageSize;
   fontSize: number;
-  optionLayout: "vertical" | "grid";
+  optionLayout: OptionLayout;
   showMarks: boolean;
   candidateFields: string[];
   answerLines: number;
@@ -298,6 +300,8 @@ export interface RenderItem {
   negativeMark?: number;
   multi?: boolean;
   options?: Array<{ label: string; text: string }>;
+  /** Options per row (1 = one per line). Older models lack it; then the template's optionLayout decides. */
+  optionColumns?: number;
   answerLines?: number;
   /** Blank answer space, in line heights, when lines are switched off. */
   answerSpace?: number;

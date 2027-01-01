@@ -7,7 +7,7 @@ import { get } from "../../lib/api";
 import { fmtMarks, safeFileName } from "../../lib/format";
 import { scriptRuns } from "../../lib/languages";
 import type { RenderModel } from "../../lib/types";
-import { paperDisplay } from "./paperDisplay";
+import { candidateRows, optionColumnsFor, paperDisplay } from "./paperDisplay";
 import { watermarkImage } from "./watermarkImage";
 
 async function imageData(url: string, maxWidth: number, maxHeight = maxWidth, cover = false): Promise<{ data: ArrayBuffer; type: "png" | "jpg"; transformation: { width: number; height: number } }> {
@@ -172,7 +172,19 @@ export async function buildCombinedDocx(models: RenderModel[]): Promise<Blob> {
         ] })),
       }), new Paragraph({ spacing: { after: 120 } }));
     } else if (candidateFields.length) {
-      header.push(para(candidateFields.map((f) => `${f}: ____________________`).join("   "), { spacingAfter: 160 }));
+      // Two fields per row; a right tab with an underscore leader rules the blank to the end of each half.
+      const half = Math.floor(pageWidth / 2);
+      const field = (name?: string) => new TableCell({ borders: noBorders, width: { size: half, type: WidthType.DXA }, children: [name ? new Paragraph({
+        spacing: { before: 60, after: 60 },
+        tabStops: [{ type: d.TabStopType.RIGHT, position: half - 240, leader: d.LeaderType.UNDERSCORE }],
+        children: [...scriptRuns(`${name}: `).map(({ text, script }) => new TextRun({ text, size, sizeComplexScript: size, font: script ? `Noto Sans ${script}` : undefined })),
+          new TextRun({ children: [new d.Tab()], color: "444444" })],
+      }) : new Paragraph("")] });
+      header.push(new Table({
+        width: { size: half * 2, type: WidthType.DXA }, columnWidths: [half, half], layout: d.TableLayoutType.FIXED, borders: noBorders,
+        margins: { left: 0, right: 0 },
+        rows: candidateRows(candidateFields).map(([a, b]) => new TableRow({ children: [field(a), field(b)] })),
+      }), new Paragraph({ spacing: { after: 120 } }));
     }
     if (instructions) {
       header.push(para(labels.generalInstructions, { bold: true, keepNext: true }));
@@ -215,14 +227,18 @@ export async function buildCombinedDocx(models: RenderModel[]): Promise<Blob> {
           body.push(para(`${number} ${it.text}${multi}${marks}${deduction}`, { keepNext: hasMore, spacingAfter: 40, pageBreakBefore: breakHere }));
         }
         if (it.options && !isKey) {
-          if (t.optionLayout === "grid") {
+          const perRow = optionColumnsFor(it, t.optionLayout);
+          if (perRow > 1) {
             const rows: InstanceType<typeof TableRow>[] = [];
-            for (let i = 0; i < it.options.length; i += 2) {
-              const pair = it.options.slice(i, i + 2);
-              rows.push(new TableRow({ cantSplit: keepTogether, children: [0, 1].map((k) => new TableCell({ borders: noBorders, width: { size: 50, type: WidthType.PERCENTAGE },
-                children: [pair[k] ? para(`(${pair[k].label}) ${pair[k].text}`, { keepNext: keepTogether && i + 2 < it.options!.length }) : new Paragraph("")] })) }));
+            const columns = Array.from({ length: perRow }, (_, k) => k);
+            const cellWidth = Math.floor((pageWidth - 400) / perRow);
+            for (let i = 0; i < it.options.length; i += perRow) {
+              const row = it.options.slice(i, i + perRow);
+              rows.push(new TableRow({ cantSplit: keepTogether, children: columns.map((k) => new TableCell({ borders: noBorders, width: { size: cellWidth, type: WidthType.DXA },
+                children: [row[k] ? para(`(${row[k].label}) ${row[k].text}`, { keepNext: keepTogether && i + perRow < it.options!.length, spacingAfter: 20 }) : new Paragraph("")] })) }));
             }
-            body.push(new Table({ width: { size: 95, type: WidthType.PERCENTAGE }, borders: noBorders, rows }));
+            body.push(new Table({ width: { size: cellWidth * perRow, type: WidthType.DXA }, columnWidths: columns.map(() => cellWidth),
+              layout: d.TableLayoutType.FIXED, indent: { size: 400, type: WidthType.DXA }, borders: noBorders, margins: { left: 0, right: 100 }, rows }));
           } else {
             it.options.forEach((o, i) => body.push(para(`(${o.label}) ${o.text}`, { indent: 400, keepNext: keepTogether && i < (it.options?.length ?? 0) - 1, spacingAfter: 20 })));
           }

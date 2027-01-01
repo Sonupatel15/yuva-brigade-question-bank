@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { artworkPositions, watermarkLimits, yuvaArtwork, type ArtworkSlot } from "../../shared/paper-branding.ts";
-import { isPageSize, paperDisplayOptions, type PaperDisplay, type QuestionBreak } from "../../shared/paper-layout.ts";
+import { isOptionLayout, isPageSize, paperDisplayOptions, type OptionLayout, type PaperDisplay, type QuestionBreak } from "../../shared/paper-layout.ts";
 import { labelKeys, maxLabelLength, normaliseLabelSettings, type LabelKey } from "../../shared/paper-labels.ts";
 import { defaultDesign, designPresets, normaliseDesign, type TemplateDesign } from "../../shared/paper-design.ts";
 
@@ -13,6 +13,8 @@ import { staffAccess, type StaffAccess } from "../sharing.ts";
 import { flag, int, text, texts } from "./generator.ts";
 
 const yuvaTemplateId = "builtin-yuva-brigade";
+/** Student details on Yuva Brigade papers; printed in the paper language (Kannada: ವಿದ್ಯಾರ್ಥಿಯ ಹೆಸರು, ಶಾಲೆಯ ಹೆಸರು ...). */
+export const yuvaCandidateFields = ["Name", "School Name", "Class", "Roll No", "Parent's Mobile No"];
 const watermarkField = (field: keyof typeof watermarkLimits) => z.number().int().min(watermarkLimits[field][0]).max(watermarkLimits[field][1]).optional();
 const artworkFields = z.object({
   enabled: z.boolean().optional(), x: watermarkField("x"), y: watermarkField("y"),
@@ -40,7 +42,8 @@ function paperDisplayOptionsKeys() {
 }
 const settingsSchema = settingsFields.nullish().transform((v) => v ?? settingsFields.parse({}));
 type SettingsFields = z.output<typeof settingsFields>;
-type TemplateSettings = Omit<SettingsFields, "logoScale" | "headerLines" | "candidateFields" | "design" | "questionBreak" | "labels" | "labelLanguages"> & {
+type TemplateSettings = Omit<SettingsFields, "logoScale" | "headerLines" | "candidateFields" | "design" | "questionBreak" | "optionLayout" | "labels" | "labelLanguages"> & {
+  optionLayout: OptionLayout;
   logoScale?: number;
   headerLines: string[];
   candidateFields: string[];
@@ -77,7 +80,7 @@ function normaliseSettings(settings: SettingsFields): TemplateSettings {
     pageSize: isPageSize(settings.pageSize) ? settings.pageSize : "A4",
     design: normaliseDesign(settings.design),
     fontSize: settings.fontSize >= 9 && settings.fontSize <= 16 ? settings.fontSize : 11,
-    optionLayout: settings.optionLayout === "grid" ? "grid" : "vertical",
+    optionLayout: isOptionLayout(settings.optionLayout) ? settings.optionLayout : "vertical",
     answerLines: settings.answerLines >= 0 && settings.answerLines <= 30 ? settings.answerLines : 4,
     headerLines: settings.headerLines ?? [], candidateFields: settings.candidateFields ?? [],
     ...normaliseLabelSettings(settings),
@@ -125,7 +128,7 @@ export async function ensureBuiltInTemplates(c: Pick<Context, "db" | "now">, act
     stmt(`INSERT INTO templates(id, name, logo_left_key, logo_right_key, settings_json, created_at, created_by, updated_at)
       VALUES (?, 'Yuva Brigade', ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
     yuvaTemplateId, yuvaArtwork.left, yuvaArtwork.right,
-    JSON.stringify({ ...defaults, institution: "", address: "", letterhead: "yuva-brigade",
+    JSON.stringify({ ...defaults, institution: "", address: "", letterhead: "yuva-brigade", candidateFields: yuvaCandidateFields,
       design: { ...defaults.design, ...designPresetFor("yuva") } }), now, actorId, now),
   );
 }

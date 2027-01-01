@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { yuvaArtwork } from "../../shared/paper-branding.ts";
+import { footerArtworkReserve, yuvaArtwork, yuvaLetterhead } from "../../shared/paper-branding.ts";
 import { createRuntime } from "../app.ts";
 import { generateKey, issueToken, unixSeconds } from "../identity/crypto.ts";
 import type { QuestionView } from "../question-bank/index.ts";
 import { openSQLite } from "../sqlite.ts";
-import { answerFooterReserve, answerLayoutFrom, fillAnswerLines, pageSizeNames } from "../../shared/paper-layout.ts";
+import { answerFooterReserve, answerLayoutFrom, fillAnswerLines, optionColumns, pageSizeNames, pageSizeOf } from "../../shared/paper-layout.ts";
 import { formatNumber, formatOptionLabel, normaliseDesign } from "../../shared/paper-design.ts";
-import { borrowOrder, distribute, PaperRandom, select, selectWithInclusion } from "./generator.ts";
+import { borrowOrder, distribute, inclusionPercent, PaperRandom, select, selectWithInclusion } from "./generator.ts";
 import type { PaperItem, PaperView } from "./index.ts";
 import type { templateFromRow } from "./templates.ts";
 
@@ -61,6 +61,27 @@ test("answer space fills the sheet and scales with page size and questions per s
   const filled = fillAnswerLines({ pageSize: "A4", fontSize: 11, margin: 50, perPage: 1, stemChars: 80, footerReserve: answerFooterReserve(true, true), fill: 0.95 });
   const aboveArtwork = fillAnswerLines({ pageSize: "A4", fontSize: 11, margin: 50, perPage: 1, stemChars: 80, footerReserve: answerFooterReserve(true, false) });
   assert.ok(filled > aboveArtwork, "filling to the page end over the footer artwork gives more lines");
+  // The reserve clears the artwork as the PDF draws it: content width wide, footerInset above the page edge.
+  const a4 = pageSizeOf("A4");
+  const reserve = footerArtworkReserve(a4.width, 50);
+  assert.ok(a4.height - 50 - reserve <= a4.height - (a4.width - 100) * yuvaLetterhead.footerAspect - yuvaLetterhead.footerInset);
+  assert.ok(footerArtworkReserve(pageSizeOf("A3").width, 50) > reserve, "larger sheets have taller artwork");
+  assert.equal(answerFooterReserve(true, false, reserve), reserve);
+  assert.equal(answerFooterReserve(false, false, reserve), 24);
+  assert.equal(answerFooterReserve(true, true, reserve), 24);
+});
+
+test("compact option layout puts short options side by side and keeps long ones one per line", () => {
+  const page = { pageSize: "A4", fontSize: 11, margin: 50 };
+  const opts = (...texts: string[]) => texts.map((text, i) => ({ label: String.fromCharCode(65 + i), text }));
+  assert.equal(optionColumns("compact", opts("1904", "1903", "1905", "1906"), page), 4);
+  assert.equal(optionColumns("compact", opts("ಧಾಬೋಲ್, ರಾಜಾಪುರ, ಚೌಲ", "ಭಟ್ಕಳ, ಹೊನ್ನಾವರ, ಮಂಗಳೂರು", "ಸೂರತ್, ದಮನ್, ಗೋವಾ", "ಕಲ್ಲಿಕೋಟೆ, ಕೊಚ್ಚಿನ್"), page), 2);
+  const long = "A very long option that explains a historical event in a full sentence with many words in it";
+  assert.equal(optionColumns("compact", opts(long, "Short", "Short", "Short"), page), 1);
+  assert.equal(optionColumns("compact", opts("Yes", "No", "Maybe"), page), 3);
+  assert.equal(optionColumns("compact", opts("line one\nline two", "B"), page), 1);
+  assert.equal(optionColumns("vertical", opts("1", "2", "3", "4"), page), 1);
+  assert.equal(optionColumns("grid", opts(long, long), page), 2);
 });
 
 test("design options normalise unknown values and format labels", () => {
@@ -87,6 +108,16 @@ test("must-include questions fill their quota first without breaking difficulty 
   assert.deepEqual(most.picked.slice(0, 3).sort(), ["m0", "m1", "m2"]);
   assert.match(most.notes[0] ?? "", /4 wanted, 2 must-include available, 1 taken from preferred, 1 filled from other questions/);
   assert.ok("shortfall" in selectWithInclusion("MCQs", 9, [0, 0, 9, 0, 0], none, candidates, new PaperRandom(7), { enabled: true, percent: 50 }));
+});
+
+test("must-include shares can be kept separate for MCQs and descriptive questions", () => {
+  const shared = { enabled: true, percent: 30, separate: false, mcqPercent: 80, descriptivePercent: 10 };
+  assert.deepEqual([inclusionPercent(shared, "mcq"), inclusionPercent(shared, "descriptive")], [30, 30]);
+  const separate = { ...shared, separate: true };
+  assert.deepEqual([inclusionPercent(separate, "mcq"), inclusionPercent(separate, "descriptive")], [80, 10]);
+  assert.equal(inclusionPercent({ enabled: true, percent: 40, separate: true }, "descriptive"), 40, "a missing share falls back to the common one");
+  assert.equal(inclusionPercent({ ...separate, enabled: false }, "mcq"), 0);
+  assert.equal(inclusionPercent(undefined, "mcq"), 0);
 });
 
 test("papers, templates and blueprints round-trip on the HTTP API and migrated SQLite", async (t) => {
@@ -128,6 +159,7 @@ test("papers, templates and blueprints round-trip on the HTTP API and migrated S
   assert.deepEqual(initial.map(({ name, isDefault }) => [name, isDefault]), [["Default", true], ["Yuva Brigade", false]]);
   assert.equal(initial[0].settings.institution, "Existing School");
   assert.deepEqual(initial[1].logoUrls, { left: yuvaArtwork.left, right: yuvaArtwork.right });
+  assert.deepEqual(initial[1].settings.candidateFields, ["Name", "School Name", "Class", "Roll No", "Parent's Mobile No"]);
   const yuva = `/templates/${initial[1].id}`;
   await send("POST", `${yuva}/logo`, { slot: "left", remove: true }, "alice", 403);
   const bundled = await send("GET", `${yuva}/logo/left`, undefined, "alice", 302);
@@ -352,6 +384,13 @@ test("papers, templates and blueprints round-trip on the HTTP API and migrated S
   assert.equal(tooMany.error.details[0].field, "sets");
   assert.match(tooMany.error.details[0].message, /3 MCQs \(3! = 6 orders\)/);
 
+  // MCQ option layout: a paper can override the template; the render model carries options per row.
+  const compact = (await send<Paper>("POST", "/papers", { ...manual, details: { title: "Compact", optionLayout: "compact" } })).value;
+  const compactModel = (await send<Render & { template: Render["template"] & { optionLayout: string } }>(
+    "GET", `/papers/${compact.id}/render-model?set=A&kind=question_paper`)).value;
+  assert.equal(compactModel.template.optionLayout, "compact");
+  assert.ok(compactModel.sections[0].items.every((item) => typeof (item as { optionColumns?: number }).optionColumns === "number"));
+
   // Labels, instructions, and candidate fields in Kannada, set number on, and the default page-break rule.
   const kannada = (await send<Paper>("POST", "/papers", {
     ...manual, templateId: initial[0].id,
@@ -363,7 +402,7 @@ test("papers, templates and blueprints round-trip on the HTTP API and migrated S
   assert.equal(kn.template.labels.class, "ತರಗತಿ");
   assert.match(kn.template.instructions, /ಎಲ್ಲಾ ಪ್ರಶ್ನೆಗಳಿಗೆ ಉತ್ತರಿಸಿ/);
   assert.match(kn.sections[0].instructions, /ಸರಿಯಾದ ಆಯ್ಕೆಯನ್ನು ಆರಿಸಿ/);
-  assert.deepEqual(kn.template.candidateFields, ["ಹೆಸರು", "ರೋಲ್ ಸಂಖ್ಯೆ"]);
+  assert.deepEqual(kn.template.candidateFields, ["ವಿದ್ಯಾರ್ಥಿಯ ಹೆಸರು", "ಕ್ರಮ ಸಂಖ್ಯೆ (ರೋಲ್ ನಂಬರ್)"]);
   assert.equal(kn.template.display.set, true);
   assert.equal(kn.template.questionBreak, "keep");
 

@@ -33,6 +33,40 @@ export const questionBreakOptions = {
 } as const;
 export type QuestionBreak = keyof typeof questionBreakOptions;
 export const isQuestionBreak = (value: unknown): value is QuestionBreak => value === "keep" || value === "allow";
+// ---------- MCQ option layout ----------
+
+export const optionLayoutOptions = {
+  vertical: "One option per line",
+  grid: "2 x 2 grid",
+  compact: "Compact: short options side by side",
+} as const;
+export type OptionLayout = keyof typeof optionLayoutOptions;
+export const isOptionLayout = (value: unknown): value is OptionLayout => typeof value === "string" && Object.hasOwn(optionLayoutOptions, value);
+
+/** Indent of the options under the question, and gap between option columns, in points (as the PDF draws them). */
+const optionIndent = 20;
+const optionGap = 10;
+
+/**
+ * Options per row for one MCQ. vertical = 1 and grid = 2 always. compact puts all options on one row when they
+ * are short enough (for example years or single words), else two per row, else one per line like vertical.
+ * Widths are estimated from the text length on the low side of the font's size, so a column rarely wraps.
+ */
+export function optionColumns(layout: unknown, options: Array<{ label: string; text: string }>, page: {
+  pageSize: unknown; fontSize: number; margin: number;
+}): number {
+  if (layout === "grid") return 2;
+  if (layout !== "compact" || options.length < 2 || options.some((option) => /\n/.test(option.text))) return 1;
+  const sheet = pageSizeOf(page.pageSize);
+  const available = sheet.width - page.margin * 2 - optionIndent;
+  // "(A) " plus the text; 0.6 em per character is generous for Latin and for Indic scripts counted in code units.
+  const widest = Math.max(...options.map((option) => (option.label.length + 4 + option.text.trim().length) * page.fontSize * 0.6));
+  const fits = (columns: number) => widest <= (available - optionGap * (columns - 1)) / columns;
+  const single = Math.min(4, options.length);
+  if (fits(single)) return single;
+  return single > 2 && fits(2) ? 2 : 1;
+}
+
 export const maxPaperFooterLength = 160;
 export const answerLinesError = `Enter a whole number from 1 to ${maxAnswerLines}.`;
 
@@ -113,9 +147,12 @@ export function fillAnswerLines(input: {
   return Math.max(1, Math.min(maxFilledLines, lines));
 }
 
-/** Footer space kept free under per-sheet answer space, in points. */
-export function answerFooterReserve(hasFooterArtwork: boolean, fillPage: boolean): number {
-  return hasFooterArtwork && !fillPage ? 90 : 24;
+/**
+ * Footer space kept free under per-sheet answer space, in points. `artworkReserve` is the space the footer
+ * artwork needs on this page size (footerArtworkReserve in paper-branding); without it a fixed 90 pt is kept.
+ */
+export function answerFooterReserve(hasFooterArtwork: boolean, fillPage: boolean, artworkReserve = 90): number {
+  return hasFooterArtwork && !fillPage ? artworkReserve : 24;
 }
 
 /** Old papers stored only `answerLines`; treat them as continuous layout with that many lines. */

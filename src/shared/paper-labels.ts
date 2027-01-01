@@ -174,8 +174,15 @@ export function resolveInstructionText(text: string | undefined, kind: Instructi
 }
 
 const candidateFieldAliases: Array<{ canonical: string; labels: Record<LabelLanguage, string>; matches: string[] }> = [
-  { canonical: "name", labels: { en: "Name", kn: "ಹೆಸರು", hi: "नाम" }, matches: ["name", "student name", "candidate name", "ಹೆಸರು", "नाम"] },
-  { canonical: "roll", labels: { en: "Roll No", kn: "ರೋಲ್ ಸಂಖ್ಯೆ", hi: "रोल नंबर" }, matches: ["roll no", "roll no.", "roll number", "ರೋಲ್ ಸಂಖ್ಯೆ", "रोल नंबर"] },
+  { canonical: "name", labels: { en: "Name", kn: "ವಿದ್ಯಾರ್ಥಿಯ ಹೆಸರು", hi: "नाम" },
+    matches: ["name", "student name", "student's name", "candidate name", "ಹೆಸರು", "ವಿದ್ಯಾರ್ಥಿಯ ಹೆಸರು", "नाम"] },
+  { canonical: "school", labels: { en: "School Name", kn: "ಶಾಲೆಯ ಹೆಸರು", hi: "विद्यालय का नाम" },
+    matches: ["school", "school name", "school's name", "ಶಾಲೆ", "ಶಾಲೆಯ ಹೆಸರು", "विद्यालय", "विद्यालय का नाम", "स्कूल का नाम"] },
+  { canonical: "roll", labels: { en: "Roll No", kn: "ಕ್ರಮ ಸಂಖ್ಯೆ (ರೋಲ್ ನಂಬರ್)", hi: "रोल नंबर" },
+    matches: ["roll no", "roll no.", "roll number", "ರೋಲ್ ಸಂಖ್ಯೆ", "ರೋಲ್ ನಂಬರ್", "ಕ್ರಮ ಸಂಖ್ಯೆ", "ಕ್ರಮ ಸಂಖ್ಯೆ (ರೋಲ್ ನಂಬರ್)", "रोल नंबर"] },
+  { canonical: "parentMobile", labels: { en: "Parent's Mobile No", kn: "ಪೋಷಕರ ಮೊಬೈಲ್ ನಂಬರ್", hi: "अभिभावक का मोबाइल नंबर" },
+    matches: ["parent's mobile no", "parent's mobile no.", "parent's mobile number", "parent mobile no", "parent mobile number", "parents mobile no",
+      "parent's mobile", "parent mobile", "ಪೋಷಕರ ಮೊಬೈಲ್ ನಂಬರ್", "ಪೋಷಕರ ಮೊಬೈಲ್ ಸಂಖ್ಯೆ", "अभिभावक का मोबाइल नंबर"] },
   { canonical: "class", labels: { en: "Class", kn: "ತರಗತಿ", hi: "कक्षा" }, matches: ["class", "ತರಗತಿ", "कक्षा"] },
   { canonical: "section", labels: { en: "Section", kn: "ವಿಭಾಗ", hi: "वर्ग" }, matches: ["section", "ವಿಭಾಗ", "वर्ग"] },
   { canonical: "subject", labels: { en: "Subject", kn: "ವಿಷಯ", hi: "विषय" }, matches: ["subject", "ವಿಷಯ", "विषय"] },

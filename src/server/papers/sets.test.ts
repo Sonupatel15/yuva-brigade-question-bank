@@ -66,7 +66,10 @@ test("instructions and candidate fields resolve into regional languages while pr
   assert.equal(resolveInstructionText(builtinInstructions.kn.descriptive, "descriptive", "en"), builtinInstructions.en.descriptive);
   assert.equal(resolveInstructionText("Custom instruction only", "mcq", "kn"), "Custom instruction only");
   assert.equal(resolveInstructionText("   ", "general", "kn"), "", "blank instruction stays blank so it is skipped");
-  assert.equal(resolveCandidateField("Name", "kn"), "ಹೆಸರು");
+  assert.equal(resolveCandidateField("Name", "kn"), "ವಿದ್ಯಾರ್ಥಿಯ ಹೆಸರು");
+  assert.deepEqual(["Name", "School Name", "Class", "Roll No", "Parent's Mobile No"].map((field) => resolveCandidateField(field, "kn")),
+    ["ವಿದ್ಯಾರ್ಥಿಯ ಹೆಸರು", "ಶಾಲೆಯ ಹೆಸರು", "ತರಗತಿ", "ಕ್ರಮ ಸಂಖ್ಯೆ (ರೋಲ್ ನಂಬರ್)", "ಪೋಷಕರ ಮೊಬೈಲ್ ನಂಬರ್"]);
+  assert.equal(resolveCandidateField("ರೋಲ್ ಸಂಖ್ಯೆ", "en"), "Roll No", "earlier Kannada wording is still recognised");
   assert.equal(resolveCandidateField("Roll No", "hi"), "रोल नंबर");
   assert.equal(resolveCandidateField("Hall Ticket", "kn"), "Hall Ticket");
 });

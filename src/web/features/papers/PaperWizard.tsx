@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { paperBranding } from "../../../shared/paper-branding";
 import { labelLanguageOptions, type LabelLanguage } from "../../../shared/paper-labels";
 import {
-  defaultAnswerLayout, maxPaperFooterLength, pageSizeNames, pageSizes, questionBreakOptions, startingAnswerLines, type PageSize, type QuestionBreak,
+  defaultAnswerLayout, maxPaperFooterLength, optionLayoutOptions, pageSizeNames, pageSizes, questionBreakOptions, startingAnswerLines,
+  type OptionLayout, type PageSize, type QuestionBreak,
 } from "../../../shared/paper-layout";
 import { maxDistinctSets, maxPaperSets, setCode, setLimitExplanation } from "../../../shared/paper-sets";
 import {
@@ -65,6 +66,10 @@ interface Config {
   pageSize: PageSize | "";
   useInclusion: boolean;
   inclusionPercent: string;
+  /** Use separate must-include shares for the MCQ and descriptive sections. */
+  inclusionSeparate: boolean;
+  inclusionMcqPercent: string;
+  inclusionDescriptivePercent: string;
   sets: number;
   /** Multiple-set generation only: questions per set, similarity limit and what to print. */
   multi: { mcqPerSet: number; descriptivePerSet: number; maxSimilarity: number; printSetSerial: boolean; printSimilarity: boolean };
@@ -99,6 +104,9 @@ const initial: Config = {
   pageSize: "",
   useInclusion: false,
   inclusionPercent: "30",
+  inclusionSeparate: false,
+  inclusionMcqPercent: "30",
+  inclusionDescriptivePercent: "30",
   sets: 1,
   multi: { mcqPerSet: 20, descriptivePerSet: 0, maxSimilarity: defaultMaxSimilarity, printSetSerial: false, printSimilarity: false },
   shuffleQuestions: true,
@@ -196,12 +204,19 @@ export function PaperWizard({ multiSet = false }: { multiSet?: boolean }): JSX.E
   const markingError = invalidMCQMarks || invalidDescMarks ? marksError : deductionError;
   const lineError = answerSpaceError(c.answerSpace);
   const inclusionPercent = Number(c.inclusionPercent);
-  const inclusionError = c.useInclusion && (!/^\d+$/.test(c.inclusionPercent.trim()) || inclusionPercent < 1 || inclusionPercent > 100)
+  const inclusionMcqPercent = Number(c.inclusionMcqPercent);
+  const inclusionDescriptivePercent = Number(c.inclusionDescriptivePercent);
+  const percentError = (value: string): string | undefined => !/^\d+$/.test(value.trim()) || Number(value) < 1 || Number(value) > 100
     ? "Enter a whole percentage from 1 to 100." : undefined;
+  const inclusionSharedError = c.useInclusion && !c.inclusionSeparate ? percentError(c.inclusionPercent) : undefined;
+  const inclusionMcqError = c.useInclusion && c.inclusionSeparate ? percentError(c.inclusionMcqPercent) : undefined;
+  const inclusionDescriptiveError = c.useInclusion && c.inclusionSeparate ? percentError(c.inclusionDescriptivePercent) : undefined;
+  const inclusionError = inclusionSharedError ?? inclusionMcqError ?? inclusionDescriptiveError;
   const selectedTemplate = templates.find((t) => t.id === c.templateId);
   const effectivePageSize: PageSize = c.pageSize || selectedTemplate?.settings.pageSize || "A4";
   const templateLanguage = labelLanguageOptions.find((o) => o.value === (selectedTemplate?.settings.labelLanguage ?? "en"))?.label ?? "English";
   const templateBreak: QuestionBreak = selectedTemplate?.settings.questionBreak ?? "keep";
+  const templateOptionLayout: OptionLayout = selectedTemplate?.settings.optionLayout ?? "vertical";
   const showSetNumber = c.details.showSetNumber ?? selectedTemplate?.settings.display.set === true;
   const hasFooterArtwork = !!selectedTemplate && !!paperBranding(selectedTemplate).footerArtwork;
   // The set limit counts question orders only: MCQs! x descriptive! (option order is not counted).
@@ -264,7 +279,9 @@ export function PaperWizard({ multiSet = false }: { multiSet?: boolean }): JSX.E
     answerLines: c.answerSpace.lines ? Number(c.answerSpace.linesPerQuestion) || startingAnswerLines : 0,
     answerLayout: answerSpacePayload(c.answerSpace),
     ...(c.pageSize ? { pageSize: c.pageSize } : {}),
-    inclusion: c.useInclusion && c.selectionMode !== "manual" ? { enabled: true, percent: inclusionPercent } : null,
+    inclusion: c.useInclusion && c.selectionMode !== "manual" ? c.inclusionSeparate
+      ? { enabled: true, percent: inclusionMcqPercent, separate: true, mcqPercent: inclusionMcqPercent, descriptivePercent: inclusionDescriptivePercent }
+      : { enabled: true, percent: inclusionPercent } : null,
     difficultyMode: c.difficultyMode,
     level: c.level,
     custom: c.custom,
@@ -401,6 +418,11 @@ export function PaperWizard({ multiSet = false }: { multiSet?: boolean }): JSX.E
               options={[{ value: "", label: `Template default (${templateBreak === "keep" ? "keep together" : "allow split"})` },
                 ...(Object.keys(questionBreakOptions) as QuestionBreak[]).map((key) => ({ value: key, label: questionBreakOptions[key] }))]}
               hint="Keeping a question together moves it, with all its options, to the next page when it does not fit." />
+            <SelectField label="MCQ option layout" value={c.details.optionLayout ?? ""}
+              onChange={(v) => setD({ optionLayout: (v || undefined) as OptionLayout | undefined })}
+              options={[{ value: "", label: `Template default (${optionLayoutOptions[templateOptionLayout]})` },
+                ...(Object.keys(optionLayoutOptions) as OptionLayout[]).map((key) => ({ value: key, label: optionLayoutOptions[key] }))]}
+              hint="Compact puts short options (years, single words) side by side to fit more questions on a page; longer options stay one per line." />
           </div>
           <TextField label="Footer text (optional)" maxLength={maxPaperFooterLength} value={c.details.footerText ?? ""}
             onChange={(v) => setD({ footerText: v })} hint="Leave blank to use the template’s footer text. Text appears over the footer image when one is present." />
@@ -438,6 +460,9 @@ export function PaperWizard({ multiSet = false }: { multiSet?: boolean }): JSX.E
                   pageSize: b.config.pageSize ?? "",
                   useInclusion: b.config.useInclusion ?? false,
                   inclusionPercent: b.config.inclusionPercent ?? initial.inclusionPercent,
+                  inclusionSeparate: b.config.inclusionSeparate ?? false,
+                  inclusionMcqPercent: b.config.inclusionMcqPercent ?? initial.inclusionMcqPercent,
+                  inclusionDescriptivePercent: b.config.inclusionDescriptivePercent ?? initial.inclusionDescriptivePercent,
                 }));
               }}>
                 <option value="">Choose...</option>
@@ -544,14 +569,25 @@ export function PaperWizard({ multiSet = false }: { multiSet?: boolean }): JSX.E
           {c.selectionMode !== "manual" ? <>
             <div className="row help-row">
               <h3>Must-include questions</h3>
-              <HelpTip topic="Must-include questions">Questions marked "Must include" in the question bank are picked first, up to this share of each section. If there are not enough, "Preferred" questions fill the gap, then any other question. Difficulty targets still apply.</HelpTip>
+              <HelpTip topic="Must-include questions">Questions marked "Must include" in the question bank are picked first, up to this share of each section. If there are not enough, "Preferred" questions fill the gap, then any other question. Difficulty targets still apply. Keep the sections separate to give MCQs and descriptive questions their own share.</HelpTip>
             </div>
             <Check label="Prioritise must-include questions" checked={c.useInclusion} onChange={(useInclusion) => set({ useInclusion })} />
-            {c.useInclusion ? (
+            {c.useInclusion ? <>
+              <Check label="Keep separate shares for MCQs and descriptive questions" checked={c.inclusionSeparate}
+                onChange={(inclusionSeparate) => set({ inclusionSeparate })} />
               <div className="grid cols-2 align-end">
-                <TextField label="Share of each section (%)" type="number" min={1} max={100} value={c.inclusionPercent}
-                  onChange={(inclusionPercent) => set({ inclusionPercent })} error={inclusionError}
-                  hint={!inclusionError ? `About ${Math.ceil(c.mcqCount * inclusionPercent / 100)} MCQs and ${Math.ceil(c.descriptiveCount * inclusionPercent / 100)} descriptive questions.` : undefined} />
+                {c.inclusionSeparate ? <>
+                  <TextField label="MCQ share (%)" type="number" min={1} max={100} value={c.inclusionMcqPercent}
+                    onChange={(inclusionMcqPercent) => set({ inclusionMcqPercent })} error={inclusionMcqError}
+                    hint={!inclusionMcqError ? `About ${Math.ceil(c.mcqCount * inclusionMcqPercent / 100)} of ${c.mcqCount} MCQs.` : undefined} />
+                  <TextField label="Descriptive share (%)" type="number" min={1} max={100} value={c.inclusionDescriptivePercent}
+                    onChange={(inclusionDescriptivePercent) => set({ inclusionDescriptivePercent })} error={inclusionDescriptiveError}
+                    hint={!inclusionDescriptiveError ? `About ${Math.ceil(c.descriptiveCount * inclusionDescriptivePercent / 100)} of ${c.descriptiveCount} descriptive questions.` : undefined} />
+                </> : (
+                  <TextField label="Share of each section (%)" type="number" min={1} max={100} value={c.inclusionPercent}
+                    onChange={(inclusionPercent) => set({ inclusionPercent })} error={inclusionSharedError}
+                    hint={!inclusionSharedError ? `About ${Math.ceil(c.mcqCount * inclusionPercent / 100)} MCQs and ${Math.ceil(c.descriptiveCount * inclusionPercent / 100)} descriptive questions.` : undefined} />
+                )}
                 {mustAvailable ? (
                   <p className="small muted">
                     In the current scope: {mustAvailable.mcq} must-include and {mustAvailable.preferredMcq} preferred MCQs;{" "}
@@ -559,7 +595,7 @@ export function PaperWizard({ multiSet = false }: { multiSet?: boolean }): JSX.E
                   </p>
                 ) : null}
               </div>
-            ) : null}
+            </> : null}
           </> : null}
           <div className="row help-row">
             <h3>Marking</h3>
@@ -691,10 +727,13 @@ export function PaperWizard({ multiSet = false }: { multiSet?: boolean }): JSX.E
             <dt>Negative marking</dt><dd>{deductionSummary}</dd>
             <dt>Descriptive answer space</dt><dd>{answerSpaceSummary(c.answerSpace)}</dd>
             <dt>Page size</dt><dd>{pageSizes[effectivePageSize].label}</dd>
-            {c.selectionMode !== "manual" ? <><dt>Must-include questions</dt><dd>{c.useInclusion ? `Up to ${c.inclusionPercent}% of each section` : "Not prioritised"}</dd></> : null}
+            {c.selectionMode !== "manual" ? <><dt>Must-include questions</dt><dd>{!c.useInclusion ? "Not prioritised"
+              : c.inclusionSeparate ? `MCQs: up to ${c.inclusionMcqPercent}%; descriptive: up to ${c.inclusionDescriptivePercent}%`
+                : `Up to ${c.inclusionPercent}% of each section`}</dd></> : null}
             <dt>Template</dt><dd>{templates.find((t) => t.id === c.templateId)?.name ?? "Default"}</dd>
             <dt>Paper language</dt><dd>{labelLanguageOptions.find((o) => o.value === c.details.labelLanguage)?.label ?? `Template default (${templateLanguage})`}</dd>
             <dt>Page breaks</dt><dd>{questionBreakOptions[c.details.questionBreak ?? templateBreak]}</dd>
+            <dt>MCQ option layout</dt><dd>{optionLayoutOptions[c.details.optionLayout ?? templateOptionLayout]}</dd>
             {c.details.footerText?.trim() ? <><dt>Footer text</dt><dd>{c.details.footerText.trim()}</dd></> : null}
             {totalMarksEstimate !== undefined && !multiSet ? (<><dt>Total marks</dt><dd>{fmtMarks(totalMarksEstimate)}</dd></>) : null}
             {multiSet && c.useMarksOverride && mcqMarks > 0 && (c.multi.descriptivePerSet === 0 || descMarks > 0) ? (

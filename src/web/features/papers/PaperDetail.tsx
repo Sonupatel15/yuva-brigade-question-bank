@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type DragEvent } from "react";
 import { paperBranding } from "../../../shared/paper-branding";
 import { labelLanguageOptions, type LabelLanguage } from "../../../shared/paper-labels";
 import {
-  maxAnswerLines, maxPaperFooterLength, pageSizeNames, pageSizes, questionBreakOptions, startingAnswerLines, type PageSize, type QuestionBreak,
+  maxAnswerLines, maxPaperFooterLength, optionLayoutOptions, pageSizeNames, pageSizes, questionBreakOptions, startingAnswerLines, type OptionLayout, type PageSize, type QuestionBreak,
 } from "../../../shared/paper-layout";
 import { maxDistinctSets, setCode, setLimitExplanation } from "../../../shared/paper-sets";
 import { allowedCommon, combinationLimitExplanation, maxCombinationSets, type CombinationPlan, type MultiSetConfig } from "../../../shared/paper-combinations";
@@ -534,6 +534,7 @@ function DetailsDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () 
   const template = templates.find((t) => t.id === tpl);
   const templateLanguage = labelLanguageOptions.find((o) => o.value === (template?.settings.labelLanguage ?? "en"))?.label ?? "English";
   const templateBreak: QuestionBreak = template?.settings.questionBreak ?? "keep";
+  const templateOptionLayout: OptionLayout = template?.settings.optionLayout ?? "vertical";
   useEffect(() => {
     get<Template[]>("/templates").then(setTemplates).catch(() => undefined);
   }, []);
@@ -588,6 +589,11 @@ function DetailsDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () 
           onChange={(v) => setD({ ...d, questionBreak: (v || undefined) as QuestionBreak | undefined })}
           options={[{ value: "", label: `Template default (${templateBreak === "keep" ? "keep together" : "allow split"})` },
             ...(Object.keys(questionBreakOptions) as QuestionBreak[]).map((key) => ({ value: key, label: questionBreakOptions[key] }))]} />
+        <SelectField label="MCQ option layout" value={d.optionLayout ?? ""}
+          onChange={(v) => setD({ ...d, optionLayout: (v || undefined) as OptionLayout | undefined })}
+          options={[{ value: "", label: `Template default (${optionLayoutOptions[templateOptionLayout]})` },
+            ...(Object.keys(optionLayoutOptions) as OptionLayout[]).map((key) => ({ value: key, label: optionLayoutOptions[key] }))]}
+          hint="Compact puts short options side by side; longer options stay one per line." />
       </div>
       <Check label="Show the set number on question papers and answer keys"
         checked={d.showSetNumber ?? template?.settings.display.set === true} onChange={(v) => setD({ ...d, showSetNumber: v })} />

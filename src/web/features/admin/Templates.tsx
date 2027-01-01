@@ -9,7 +9,9 @@ import {
   resolveCandidateField, resolveInstructionText, resolveLabels, sectionLetter,
   type LabelKey, type LabelLanguage,
 } from "../../../shared/paper-labels";
-import { displayEnabled, fillAnswerLines, pageSizeNames, pageSizes, paperDisplayOptions, questionBreakOptions, type QuestionBreak } from "../../../shared/paper-layout";
+import {
+  displayEnabled, fillAnswerLines, optionColumns, optionLayoutOptions, pageSizeNames, pageSizes, paperDisplayOptions, questionBreakOptions, type OptionLayout, type QuestionBreak,
+} from "../../../shared/paper-layout";
 import { Icon } from "../../components/icons";
 import { Button, Check, Empty, ErrorState, Loading, PageHead, SelectField, TextField, useUi } from "../../components/ui";
 import type { ReactNode } from "react";
@@ -33,6 +35,10 @@ const sampleModel = (t: Template): RenderModel => {
   const lang = t.settings.labelLanguage;
   const labels = resolveLabels(t.settings, lang);
   const section = (index: 0 | 1, key: "mcqSection" | "descriptiveSection") => fillLabel(labels[key], { letter: sectionLetter(index, key, t.settings, lang) });
+  const options = (...texts: string[]) => {
+    const list = texts.map((text, i) => ({ label: String.fromCharCode(65 + i), text }));
+    return { options: list, optionColumns: optionColumns(t.settings.optionLayout, list, { pageSize: t.settings.pageSize, fontSize: t.settings.fontSize, margin: 50 }) };
+  };
   return {
   kind: "question_paper", setCode: "A", publicId: "QP-PREVIEW",
   template: {
@@ -43,8 +49,8 @@ const sampleModel = (t: Template): RenderModel => {
   paper: { title: "Sample paper", exam: "Mid-term examination", class: "Class 10", subject: "History", date: "2026-12-10", durationMinutes: 60, totalMarks: 12, instructions: "" },
   sections: [
     { key: "mcq", title: section(0, "mcqSection"), instructions: t.settings.display.mcqInstructions === false ? "" : resolveInstructionText(t.settings.sectionAInstructions, "mcq", lang), totalMarks: 2, items: [
-      { number: 1, text: "Where was Shivaji Maharaj crowned Chhatrapati in 1674?", marks: 1, options: [{ label: "A", text: "Pratapgad" }, { label: "B", text: "Raigad" }, { label: "C", text: "Sinhagad" }, { label: "D", text: "Purandar" }] },
-      { number: 2, text: "Which two leaders were members of the Lal-Bal-Pal trio?", marks: 1, multi: true, options: [{ label: "A", text: "Lala Lajpat Rai" }, { label: "B", text: "Gopal Krishna Gokhale" }, { label: "C", text: "Bipin Chandra Pal" }, { label: "D", text: "Dadabhai Naoroji" }] },
+      { number: 1, text: "Where was Shivaji Maharaj crowned Chhatrapati in 1674?", marks: 1, ...options("Pratapgad", "Raigad", "Sinhagad", "Purandar") },
+      { number: 2, text: "Which two leaders were members of the Lal-Bal-Pal trio?", marks: 1, multi: true, ...options("Lala Lajpat Rai", "Gopal Krishna Gokhale", "Bipin Chandra Pal", "Dadabhai Naoroji") },
     ] },
     { key: "descriptive", title: section(1, "descriptiveSection"), instructions: t.settings.display.descriptiveInstructions === false ? "" : resolveInstructionText(t.settings.sectionBInstructions, "descriptive", lang), totalMarks: 10, items: [
       { number: 3, text: "Write a note on the Cellular Jail in Port Blair.", marks: 5, pageBreakBefore: true, answerLines: sampleLines(t) },
@@ -360,7 +366,9 @@ export function Templates(): JSX.Element {
               <div className="grid cols-3 align-start">
                 <SelectField label="Page size" value={s.pageSize} onChange={(v) => setS({ pageSize: v })} options={pageSizeNames.map((name) => ({ value: name, label: pageSizes[name].label }))} />
                 <TextField label="Font size (pt)" type="number" min={9} max={16} value={String(s.fontSize)} onChange={(v) => setS({ fontSize: Number(v) || 11 })} />
-                <SelectField label="Option layout" value={s.optionLayout} onChange={(v) => setS({ optionLayout: v })} options={[{ value: "vertical", label: "Vertical list" }, { value: "grid", label: "2 x 2 grid" }]} />
+                <SelectField label="Option layout" value={s.optionLayout} onChange={(v) => setS({ optionLayout: v as OptionLayout })}
+                  options={(Object.keys(optionLayoutOptions) as OptionLayout[]).map((key) => ({ value: key, label: optionLayoutOptions[key] }))}
+                  hint="Compact puts short options side by side and keeps long ones one per line. Papers can override this." />
               </div>
               <SelectField label="Questions near the end of a page" value={s.questionBreak} onChange={(v) => setS({ questionBreak: v as QuestionBreak })}
                 options={(Object.keys(questionBreakOptions) as QuestionBreak[]).map((key) => ({ value: key, label: questionBreakOptions[key] }))}
