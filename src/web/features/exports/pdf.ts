@@ -51,8 +51,7 @@ export async function buildCombinedPdf(models: RenderModel[]): Promise<Blob> {
       alignment: branded && position !== "centre" ? (position === "left" ? "left" : "right") : "center", margin: [0, 0, 0, 4] }];
   });
   const pitch = linePitch(size, spacing);
-  const answerLine = (dotted: boolean, headlineLevel?: number): Content => ({
-    headlineLevel,
+  const answerLine = (dotted: boolean): Content => ({
     canvas: [{ type: "line", x1: 20, x2: contentWidth, y1: 0, y2: 0, lineWidth: 0.5, lineColor: "#888888", ...(dotted ? { dash: { length: 1.5, space: 2.5 } } : {}) }],
     margin: [0, pitch - 0.5, 0, 0],
   });
@@ -109,14 +108,16 @@ export async function buildCombinedPdf(models: RenderModel[]): Promise<Blob> {
       // Label, then a ruled blank running to the end of its half of the line.
       const noBorder: [boolean, boolean, boolean, boolean] = [false, false, false, false];
       const blank = { text: "", border: [false, false, false, true] as [boolean, boolean, boolean, boolean] };
-      const empty = { text: "", border: noBorder };
       const label = (field: string) => ({ ...text(`${field}:`), border: noBorder });
-      content.push({
-        table: { widths: ["auto", "*", "auto", "*"], body: candidateRows(candidateFields).map(([a, b]) =>
-          [label(a!), blank, ...(b ? [label(b), blank] : [empty, empty])]) },
-        layout: { hLineColor: () => "#444444", hLineWidth: () => 0.6, paddingLeft: (i) => i === 2 ? 14 : 2, paddingRight: () => 2, paddingTop: () => 5, paddingBottom: () => 1 },
-        margin: [0, 0, 0, 8],
+      const rows = candidateRows(candidateFields);
+      // A field alone on the last row gets the whole width, so a long label such as the parent's mobile number stays on one line.
+      const lone = rows.at(-1)?.length === 1 ? rows.pop()![0]! : undefined;
+      const layout = { hLineColor: () => "#444444", hLineWidth: () => 0.6, paddingLeft: (i: number) => i === 2 ? 14 : 2, paddingRight: () => 2, paddingTop: () => 5, paddingBottom: () => 1 };
+      if (rows.length) content.push({
+        table: { widths: ["auto", "*", "auto", "*"], body: rows.map(([a, b]) => [label(a!), blank, label(b!), blank]) },
+        layout, margin: [0, 0, 0, lone ? 0 : 8],
       });
+      if (lone) content.push({ table: { widths: ["auto", "*"], body: [[label(lone), blank]] }, layout, margin: [0, 0, 0, 8] });
     }
     if (instructions) {
       content.push(
@@ -126,8 +127,6 @@ export async function buildCombinedPdf(models: RenderModel[]): Promise<Blob> {
       );
     }
     for (const section of model.sections) {
-      // Per-sheet answer space is sized on the server to stop above the artwork; continuous lines are guarded here.
-      const guardArtwork = !!t.footerArtwork && !section.items.some((item) => item.pageBreakBefore);
       const heading = [showSectionHeadings ? section.title : "", showSectionMarks ? `(${fmtMarks(section.totalMarks)} ${labels.marks})` : ""].filter(Boolean).join("    ");
       const firstBreaks = !isKey && !!section.items[0]?.pageBreakBefore;
       if (heading) content.push(sectionHeading(heading, firstBreaks));
@@ -156,8 +155,14 @@ export async function buildCombinedPdf(models: RenderModel[]): Promise<Blob> {
             ],
             margin: [0, 5, 0, 2],
           });
+        } else if (marks) {
+          // Marks sit at the right margin, level with the last line of the question.
+          block.push({ columns: [
+            { ...text(`${number} ${item.text}${multi}${deduction}`), width: "*" },
+            { ...text(marks.trim(), { alignment: "right" }), width: "auto" },
+          ], columnGap: 8, margin: [0, 2, 0, 0] });
         } else {
-          block.push(text(`${number} ${item.text}${multi}${marks}${deduction}`, { margin: [0, 2, 0, 0] }));
+          block.push(text(`${number} ${item.text}${multi}${deduction}`, { margin: [0, 2, 0, 0] }));
         }
         if (!isKey && item.options?.length) {
           const options = item.options.map((o) => ({
@@ -181,12 +186,7 @@ export async function buildCombinedPdf(models: RenderModel[]): Promise<Blob> {
             // A box taller than most of a page cannot travel with its question.
             (height < usableHeight * 0.6 ? block : rest).push(box);
           } else {
-            for (let i = 0; i < item.answerLines; i++) {
-              // Continuous layout: lines that would reach the footer artwork move to the next page (see pageBreakBefore).
-              // The first two lines travel with the question (unbreakable), so only the rest are guarded.
-              if (i < 2) block.push(answerLine(design.answerLineStyle === "dotted"));
-              else rest.push(answerLine(design.answerLineStyle === "dotted", guardArtwork ? 2 : undefined));
-            }
+            for (let i = 0; i < item.answerLines; i++) (i < 2 ? block : rest).push(answerLine(design.answerLineStyle === "dotted"));
           }
         }
         if (!isKey && item.answerSpace) rest.push({ text: "", margin: [0, item.answerSpace * pitch, 0, 0] });
@@ -220,8 +220,6 @@ export async function buildCombinedPdf(models: RenderModel[]): Promise<Blob> {
   const footerFor = (page: number, pages: number) => text([footer, t.pageNumbers ? pageLabel(page, pages) : ""].filter(Boolean).join("    "));
   footerFor(0, 0);
   const artworkHeight = contentWidth * yuvaLetterhead.footerAspect;
-  /** Distance from the top of the page to the top of the footer artwork. */
-  const artworkTop = sheet.height - artworkHeight - yuvaLetterhead.footerInset;
   if (t.footerArtwork) images.letterhead = new URL(t.footerArtwork, window.location.origin).href;
   const watermarks = await Promise.all((t.watermarks ?? []).map(async (mark) => {
     const key = `watermark-${mark.slot}`;
@@ -250,8 +248,7 @@ export async function buildCombinedPdf(models: RenderModel[]): Promise<Blob> {
           absolutePosition: { x: pageSize.width * mark.x / 100 - width / 2, y: pageSize.height * mark.y / 100 - width / 2 } };
       }),
     ],
-    pageBreakBefore: (node, context) => (node.headlineLevel === 1 && context.getFollowingNodesOnPage().length === 0)
-      || (node.headlineLevel === 2 && node.startPosition.top + pitch > artworkTop),
+    pageBreakBefore: (node, context) => node.headlineLevel === 1 && context.getFollowingNodesOnPage().length === 0,
     footer: (page, pages) => ({
       ...footerFor(page, pages),
       alignment: "center", fontSize: 9, color: "#111111",

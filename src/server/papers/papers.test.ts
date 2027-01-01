@@ -5,7 +5,7 @@ import { createRuntime } from "../app.ts";
 import { generateKey, issueToken, unixSeconds } from "../identity/crypto.ts";
 import type { QuestionView } from "../question-bank/index.ts";
 import { openSQLite } from "../sqlite.ts";
-import { answerFooterReserve, answerLayoutFrom, fillAnswerLines, optionColumns, pageSizeNames, pageSizeOf } from "../../shared/paper-layout.ts";
+import { answerFooterReserve, answerLayoutFrom, descriptiveStartsOnNewPage, fillAnswerLines, optionColumns, pageSizeNames, pageSizeOf } from "../../shared/paper-layout.ts";
 import { formatNumber, formatOptionLabel, normaliseDesign } from "../../shared/paper-design.ts";
 import { borrowOrder, distribute, inclusionPercent, PaperRandom, select, selectWithInclusion } from "./generator.ts";
 import type { PaperItem, PaperView } from "./index.ts";
@@ -16,7 +16,7 @@ type Paper = PaperView & { items: PaperItem[] };
 type Render = {
   template: {
     logos: { url: string; position: string }[]; footerArtwork?: string; footer: string; watermarks?: unknown[]; pageSize: string;
-    labels: Record<string, string>; display: Record<string, boolean>; questionBreak: string;
+    labels: Record<string, string>; display: Record<string, boolean>; questionBreak: string; showMarks: boolean;
   };
   paper: { title: string };
   sections: { title: string; items: {
@@ -58,6 +58,10 @@ test("answer space fills the sheet and scales with page size and questions per s
   assert.deepEqual(answerLayoutFrom({ answerLines: 0 }), { lines: false, perPage: 0, linesPerQuestion: 4, fillPage: false });
   assert.deepEqual(answerLayoutFrom({ answerLayout: { perPage: 9, lines: false } }), { lines: false, perPage: 1, linesPerQuestion: 4, fillPage: false });
   assert.equal(answerLayoutFrom({ answerLayout: { perPage: 1, lines: true, fillPage: true } }).fillPage, true);
+  assert.equal(answerLayoutFrom({ answerLayout: { perPage: 1, lines: true, newPage: false } }).newPage, false);
+  assert.equal(descriptiveStartsOnNewPage({ perPage: 2 }), true, "per-sheet layouts start a new page by default");
+  assert.equal(descriptiveStartsOnNewPage({ perPage: 0 }), false, "lines per question follow the MCQs by default");
+  assert.equal(descriptiveStartsOnNewPage({ perPage: 0, newPage: true }), true);
   const filled = fillAnswerLines({ pageSize: "A4", fontSize: 11, margin: 50, perPage: 1, stemChars: 80, footerReserve: answerFooterReserve(true, true), fill: 0.95 });
   const aboveArtwork = fillAnswerLines({ pageSize: "A4", fontSize: 11, margin: 50, perPage: 1, stemChars: 80, footerReserve: answerFooterReserve(true, false) });
   assert.ok(filled > aboveArtwork, "filling to the page end over the footer artwork gives more lines");
@@ -280,6 +284,21 @@ test("papers, templates and blueprints round-trip on the HTTP API and migrated S
   assert.ok(twoPerSheet.every((item) => item.answerLines === undefined && (item.answerSpace ?? 0) > 0), "blank space without lines");
   await send("PATCH", brandedPath, { details: branded.details, answerLayout: { lines: true, perPage: 0, linesPerQuestion: 6 } });
   assert.deepEqual(await renderLines("A", "question_paper"), [6, 6]);
+  assert.deepEqual((await renderSection()).sections.at(-1)!.items.map((item) => item.pageBreakBefore), [undefined, undefined], "lines per question follow the MCQs");
+  await send("PATCH", brandedPath, { details: branded.details, answerLayout: { lines: false, perPage: 0, linesPerQuestion: 6, newPage: true } });
+  rendered = await renderSection();
+  assert.deepEqual(rendered.sections.at(-1)!.items.map((item) => [item.pageBreakBefore, item.answerSpace, item.answerLines]),
+    [[true, 6, undefined], [undefined, 6, undefined]], "blank space of the chosen height, descriptive section on a new page");
+  // Per sheet, but the first question follows the MCQs with the chosen line count; the next starts a new sheet.
+  await send("PATCH", brandedPath, { details: branded.details, answerLayout: { lines: true, perPage: 1, linesPerQuestion: 5, newPage: false } });
+  const afterMcq = (await renderSection()).sections.at(-1)!.items;
+  assert.deepEqual(afterMcq.map((item) => item.pageBreakBefore), [undefined, true]);
+  assert.equal(afterMcq[0]!.answerLines, 5);
+  assert.ok((afterMcq[1]!.answerLines ?? 0) > 5, "later sheets are filled");
+  // Marks after each question can be switched off for the question paper only.
+  await send("PATCH", brandedPath, { details: { ...branded.details, showMarks: false } });
+  assert.equal((await renderSection()).template.showMarks, false);
+  assert.equal((await send<Render>("GET", `${brandedPath}/render-model?set=A&kind=answer_key`)).value.template.showMarks, true);
   await send("PATCH", brandedPath, { details: branded.details, answerLayout: { lines: true, perPage: 5, linesPerQuestion: 4 } }, "alice", 422);
   await send("PATCH", brandedPath, { details: branded.details, pageSize: "B5" }, "alice", 422);
   const uploaded = (await send<Template>("POST", `${yuva}/logo`, { slot: "left", dataBase64: "iVBORw0KGgo=" }, "admin")).value;

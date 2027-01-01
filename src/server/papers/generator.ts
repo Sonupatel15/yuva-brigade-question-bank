@@ -17,6 +17,7 @@ export const answerLayoutSchema = z.object({
   perPage: z.number().int().min(0).max(4).default(1),
   linesPerQuestion: z.number().int().min(1).max(maxAnswerLines).default(4),
   fillPage: z.boolean().default(false),
+  newPage: z.boolean().optional(),
 });
 export const pageSizeSchema = z.enum(pageSizeNames as [string, ...string[]]);
 export const inclusionSchema = z.object({
@@ -55,6 +56,8 @@ const detailsObject = z.object({
   labelLanguage: z.string().optional().transform((v) => isLabelLanguage(v) ? v : undefined),
   questionBreak: z.string().optional().transform((v) => isQuestionBreak(v) ? v : undefined),
   optionLayout: z.string().optional().transform((v) => isOptionLayout(v) ? v : undefined),
+  /** Marks after each question on the question paper; missing means the template's setting. */
+  showMarks: z.boolean().optional(),
   showSetNumber: z.boolean().optional(),
 });
 export const detailsSchema = detailsObject.nullish().transform((v): z.output<typeof detailsObject> => v ?? ({

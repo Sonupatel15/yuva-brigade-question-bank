@@ -597,6 +597,8 @@ function DetailsDialog({ paper, onClose, onSaved }: { paper: Paper; onClose: () 
       </div>
       <Check label="Show the set number on question papers and answer keys"
         checked={d.showSetNumber ?? template?.settings.display.set === true} onChange={(v) => setD({ ...d, showSetNumber: v })} />
+      <Check label="Show marks after each question on the question paper"
+        checked={d.showMarks ?? template?.settings.showMarks !== false} onChange={(v) => setD({ ...d, showMarks: v })} />
       <h3>Instructions</h3>
       <TextField label="Additional general instructions" multiline value={d.instructions} onChange={(v) => setD({ ...d, instructions: v })}
         hint="Appended after the template's general instructions. A separator line is added when instructions are present." />
